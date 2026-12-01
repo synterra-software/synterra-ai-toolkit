@@ -31,9 +31,11 @@ on top.
 
 ### `frontend-engineering`
 
-Guides frontend architecture — application shell, routing, design system, state, data access,
-accessibility, and performance — while preserving the existing framework, dependencies, and repository
-conventions. Use it together with `software-engineering` for all frontend work.
+Guides frontend architecture — application shell, routing, design system, state, data access, and
+performance — while preserving the existing framework, dependencies, and repository conventions. It also
+carries the team's accessibility rules (accessible names, semantics, focus, live regions) and the
+internationalization and right-to-left rules (translated strings, locale formatting, logical properties,
+text expansion). Use it together with `software-engineering` for all frontend work.
 
 - **Codex:** `$frontend-engineering Implement this frontend change`
 - **Claude Code:** `/frontend-engineering Implement this frontend change`
