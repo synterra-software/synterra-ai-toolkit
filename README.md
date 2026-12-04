@@ -85,6 +85,18 @@ the active Supabase product or workflow.
 - **Codex:** `$supabase-engineering Implement this Supabase change`
 - **Claude Code:** `/supabase-engineering Implement this Supabase change`
 
+### `electron-engineering`
+
+Provides Electron-specific guidance for the main, renderer, preload and utility processes, IPC contracts
+and the `contextBridge` boundary, renderer security and remote content, application and window lifecycle,
+native OS integration, deep links, local persistence and secrets, native modules, packaging, code signing,
+auto-update and desktop testing. Use it together with `software-engineering` and `frontend-engineering`,
+add `react-engineering` for a React renderer, and add `backend-engineering` when the application also owns
+a server, a database or background jobs; it loads only the references relevant to the task.
+
+- **Codex:** `$electron-engineering Implement this Electron change`
+- **Claude Code:** `/electron-engineering Implement this Electron change`
+
 ### `pr-review`
 
 Reviews a teammate's open pull request — or your own branch before you push — covering the half a
@@ -196,7 +208,8 @@ synterra-ai-toolkit/
     ├── nextjs-engineering/
     ├── backend-engineering/
     ├── nestjs-engineering/
-    └── supabase-engineering/
+    ├── supabase-engineering/
+    └── electron-engineering/
 ```
 
 Each skill folder contains `SKILL.md` plus optional `references/` and `scripts/`.

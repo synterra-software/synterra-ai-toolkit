@@ -8,8 +8,8 @@
     {
       "name": "synterra-dev",
       "source": "./",
-      "description": "Synterra shared frontend, React, Next.js, backend, NestJS, Supabase, PR workflow, code review, and QA test plan skills",
-      "version": "0.7.0"
+      "description": "Synterra shared frontend, React, Next.js, backend, NestJS, Supabase, Electron, PR workflow, code review, and QA test plan skills",
+      "version": "0.8.0"
     }
   ]
 }
