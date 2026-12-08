@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """Entry point: prints JSON; exit code 0 is success, 2 is a refusal with "error" and "next"."""
+import sys
+
+if __name__ == "__main__" and sys.argv[1:2] == ["hook"]:
+    # Hooks run on every tool call of every session, so they skip everything below.
+    from dt import hooks
+
+    sys.exit(hooks.main(sys.argv[2:]))
+
 import argparse
 import json
-import sys
 import time
 import traceback
 from pathlib import Path

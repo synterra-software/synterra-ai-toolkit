@@ -1,0 +1,35 @@
+{
+  "description": "Keeps a deliver-ticket run going and inside its limits; does nothing in other sessions",
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/dt.py\" hook stop", "timeout": 60}
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Edit|Write|NotebookEdit|AskUserQuestion|EnterPlanMode|mcp__.*",
+        "hooks": [
+          {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/dt.py\" hook pretool", "timeout": 60}
+        ]
+      }
+    ],
+    "StopFailure": [
+      {
+        "hooks": [
+          {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/dt.py\" hook stopfailure", "timeout": 60}
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt",
+        "hooks": [
+          {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/dt.py\" hook notification", "timeout": 60}
+        ]
+      }
+    ]
+  }
+}

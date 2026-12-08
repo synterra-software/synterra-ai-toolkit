@@ -14,19 +14,7 @@ from dt.jira import JiraError
 BRANCH_TYPES = ("feature", "bugfix", "hotfix", "chore")
 ROLE_STAGE = {"test-author": "tests", "implementer": "code", "verifier": "verify", "reviewer": "review"}
 POLL_SECONDS = 30
-NEXT = {
-    "start": "визнач критерії та репозиторії й виконай plan; якщо критеріїв немає — clarify --kind criteria; далі advance --to tests",
-    "tests": "test-author пише тести, які падають; role-end, commit, evidence, потім advance --to code",
-    "code": "implementer пише код; role-end, commit, check, потім advance --to verify",
-    "verify": "verifier доводить кожен критерій; role-end, evidence, потім advance --to review (або fix)",
-    "review": "reviewer перевіряє зміни; role-end, findings, потім advance --to draft_pr (або fix)",
-    "draft_pr": "напиши опис PR для кожного репозиторію, publish, потім advance --to ci",
-    "ci": "ci; коли все зелене — ready (критерій на око — спершу clarify --kind manual_check)",
-    "ready": "роботу завершено: дай фінальний звіт",
-    "needs_clarification": "чекаємо на відповідь людини: якщо вона є — resolve, якщо ні — скажи про це й зупинися",
-    "blocked": "роботу зупинено: поясни людині причину й зупинися",
-    "cancelled": "роботу скасовано: зупинися",
-}
+NEXT = state.NEXT
 
 
 class Refused(Exception):
