@@ -176,3 +176,14 @@ def notify(
                 return
         except Exception as error:
             box["error"] = "Discord: " + type(error).__name__
+
+
+def say(webhook: str, text: str, send: Optional[Send] = None) -> Optional[str]:
+    """Posts one separate message; returns the reason of a failure, or None."""
+    try:
+        _request(send or _http, time.sleep, "POST", _url(webhook, query="wait=true"), text)
+    except _Failed as error:
+        return str(error)
+    except Exception as error:
+        return "Discord: " + type(error).__name__
+    return None

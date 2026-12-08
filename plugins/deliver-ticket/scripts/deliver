@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+import sys
+
+from dt import launch
+
+sys.exit(launch.main(sys.argv[1:]))
