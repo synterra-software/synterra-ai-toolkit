@@ -317,7 +317,15 @@ class World(helpers.HomeTestCase):
         self.skill("qa-test-plan")
         self.file("qa-test-plan.md", "# TAPLO-1: як перевірити\n\n| ID | Кроки |\n|---|---|\n| TC-01 | **Відкрити** вікно |\n")
 
+    def code_review(self, repo):
+        call = self.ok("status")["code_review"][repo]
+        answer = self.hook("pretool", session_id=self.load()["session"], tool_name="Skill", tool_input={"skill": "code-review", "args": call["args"]})
+        self.assertIsNone(answer)
+        self.file(call["report"], "No findings.")
+
     def role(self, role, repo, files=None):
+        if role == "reviewer":
+            self.code_review(repo)
         worktree = self.ok("role-begin", "--role", role, "--repo", repo)["worktree"]
         for name, content in (files or {}).items():
             (Path(worktree) / name).write_text(content)

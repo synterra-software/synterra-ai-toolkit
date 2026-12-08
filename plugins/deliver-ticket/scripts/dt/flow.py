@@ -118,6 +118,9 @@ def _summary(st: dict) -> dict:
         )
         for name, repo in st["repos"].items()
     }
+    if st["stage"] == "review":
+        calls = {name: skills.code_review(st, name) for name in st["repos"]}
+        out["code_review"] = {name: {"args": call["args"], "report": call["report"]} for name, call in calls.items()}
     out["discord_error"] = st["discord"]["error"]
     out["next"] = NEXT[st["stage"]]
     if st["stage"] in state.STAGES[1:-1] and not all(repo["baseline"] for repo in st["repos"].values()):
@@ -365,11 +368,24 @@ def _baseline(d: Deps, project: dict, st: dict, name: str) -> None:
 
 # --- roles and commits ---------------------------------------------------------------------------
 
+def _code_review(st: dict, repo: str) -> str:
+    """The report of Claude Code's own review of this very commit."""
+    call = skills.code_review(st, repo)
+    report = Path(call["report"])
+    if call["mark"] not in skills.loaded(st) or not report.is_file() or not report.read_bytes().strip():
+        raise Refused(
+            "Немає звіту code-review для {} на коміті {}".format(repo, st["repos"][repo]["head_sha"][:7]),
+            "Skill code-review з args «{args}»; дочекайся звіту, збережи його без змін у {report} і повтори role-begin".format(**call),
+        )
+    return call["report"]
+
+
 def role_begin(d: Deps, ticket: str, role: str, repo: str) -> dict:
     if role not in roles.ROLES:
         raise Refused("Немає такої ролі: " + role)
     project, st = _working(ticket, ROLE_STAGE[role])
     box = _prepared(st, repo)
+    given = {"code_review": _code_review(st, repo)} if role == "reviewer" else {}
     opened = box["role"] if box["role"] and "before" in box["role"] else None
     if opened and opened["name"] != role:
         raise Refused("Спершу заверши роль " + opened["name"], "role-end")
@@ -390,6 +406,7 @@ def role_begin(d: Deps, ticket: str, role: str, repo: str) -> dict:
         "test_files": settings["tests"], "checks": settings["checks"],
         "criteria": [{"id": c["id"], "text": c["text"]} for c in st["criteria"] if repo in c["repos"]],
         "decisions": st["decisions"],
+        **given,
     }
 
 

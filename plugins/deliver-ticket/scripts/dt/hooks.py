@@ -17,6 +17,8 @@ from dt import config, roles, skills, state
 
 RETURNS = 3
 PREFIX = "deliver-ticket:"
+# One of them can cost money, post comments or change files, depending on its arguments.
+REVIEWS = (skills.CODE_REVIEW, "review", "ultrareview")
 
 # --- what a shell command may not do -------------------------------------------------------------
 
@@ -137,6 +139,20 @@ def _not_loaded(agent: str, role: str, st: dict, project: dict) -> List[str]:
     return min(left, key=len) if left else []
 
 
+def _skill(given: dict, who: str, role: Optional[str], st: dict) -> Optional[str]:
+    name = (given.get("skill") or "").strip().lstrip("/")
+    if name.rpartition(":")[2] not in REVIEWS:
+        skills.remember(st, who, name)
+        return None
+    args = (given.get("args") or "").split()
+    for repo in st["repos"] if role is None and name == skills.CODE_REVIEW else ():
+        call = skills.code_review(st, repo)
+        if args == call["args"].split():
+            skills.remember(st, who, call["mark"])
+            return None
+    return "code-review запускає лише оркестратор на кроці review, точно з тими args, які дає dt.py status"
+
+
 # --- handlers ------------------------------------------------------------------------------------
 
 def _deny(reason: str) -> dict:
@@ -158,8 +174,7 @@ def _judge(payload: dict, st: dict) -> Optional[str]:
         role = agent[len(PREFIX):] if agent.startswith(PREFIX) else ""  # any other agent only reads
     who = payload.get("agent_id") or payload.get("agent_type") or ""
     if tool == "Skill":
-        skills.remember(st, who, given.get("skill") or "")
-        return None
+        return _skill(given, who, role, st)
     if role in roles.ROLES and tool in ("Bash", "Edit", "Write", "NotebookEdit"):
         missing = _not_loaded(who, role, st, project)
         if missing:

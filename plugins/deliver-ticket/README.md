@@ -113,17 +113,22 @@ The work follows the skills of `synterra-dev`, and the plugin checks that they w
 | Where | Skills |
 |---|---|
 | All four roles | The engineering skills of the repository, listed in `projects/` |
-| Review | `pr-review` |
+| Review | `pr-review`, after Claude Code's own `code-review` |
 | Pull request description | `pr-description` |
 | Comment in Jira after the ticket is ready for review | `qa-test-plan` |
 
 `deliver` does not start while one of them is missing.
 
+The changes are reviewed twice. `code-review` looks for defects. Then the reviewer confirms what it found and
+checks the ticket, the contracts and the project rules by `pr-review`. The reviewer does not begin before
+`code-review` has reported on the same commit. `code-review` uses your plan's limits; Claude cannot start its
+paid cloud version, `ultra`.
+
 ## Models
 
 The orchestrator is Fable where the plan includes it (Max, Ultra) and Opus everywhere else. The four roles
-always run on Opus with extra-high effort. If `claude auth status` does not show your plan, write it in
-`~/.deliver-ticket/config.json`:
+always run on Opus with extra-high effort; `code-review` runs on the orchestrator's model with the same effort.
+If `claude auth status` does not show your plan, write it in `~/.deliver-ticket/config.json`:
 
 ```json
 { "plan": "max" }

@@ -47,6 +47,12 @@ class PromptsTest(unittest.TestCase):
             self.assertIn("Load `{}`".format(skills.full(name)), text)
         self.assertIn(flow.TEST_PLAN_FILE, text)
 
+    def test_review_includes_code_review(self):
+        self.assertIn('`skill: "code-review"`', SKILL.read_text(encoding="utf-8"))
+        text = (AGENTS / "reviewer.md").read_text(encoding="utf-8")
+        self.assertIn("`code_review`", text)
+        self.assertIn("`{}`".format(skills.full(skills.REVIEW)), text)
+
     def test_agents_do_not_run_the_orchestrator_commands(self):
         for role in roles.ROLES:
             self.assertEqual(COMMAND.findall((AGENTS / (role + ".md")).read_text(encoding="utf-8")), [])

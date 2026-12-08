@@ -61,6 +61,21 @@ class NeededTest(unittest.TestCase):
         self.assertEqual(skills.for_role(self.project, "reviewer", "taplo-desktop")[-1], "synterra-dev:pr-review")
 
 
+class CodeReviewTest(helpers.HomeTestCase):
+    def call(self, **box):
+        st = state.new("taplo", T, "Title", "u", "s1", "me")
+        st["repos"] = {"taplo-desktop": dict({"worktree": "/w", "base_sha": "aaa", "head_sha": "bbb"}, **box)}
+        return skills.code_review(st, "taplo-desktop")
+
+    def test_reviews_exactly_the_commits_of_the_ticket(self):
+        self.assertEqual(self.call()["args"], "xhigh git -C /w diff aaa..bbb")
+        self.assertEqual(self.call(worktree="/my w")["args"], "xhigh git -C '/my w' diff aaa..bbb")
+
+    def test_report_belongs_to_one_commit(self):
+        self.assertEqual(self.call()["report"], str(config.ticket_dir("taplo", T) / "code-review" / "taplo-desktop-bbb.md"))
+        self.assertNotEqual(self.call()["mark"], self.call(head_sha="ccc")["mark"])
+
+
 class LoadedTest(helpers.HomeTestCase):
     def setUp(self):
         super().setUp()

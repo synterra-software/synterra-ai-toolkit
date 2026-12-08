@@ -204,7 +204,20 @@ class FlowTestCase(helpers.HomeTestCase):
             "criteria": [{"id": "AC1", "text": "Given A, then B", "repos": repos}],
         }, **extra)
 
+    def code_review(self, repo=DESKTOP, report="No findings."):
+        call = flow.status(self.d, T)["code_review"][repo]
+        hooks.on_pretool({
+            "session_id": self.load()["session"], "tool_name": "Skill",
+            "tool_input": {"skill": "code-review", "args": call["args"]},
+        })
+        if report is not None:
+            Path(call["report"]).parent.mkdir(exist_ok=True)
+            Path(call["report"]).write_text(report, encoding="utf-8")
+        return call
+
     def role(self, role, repo=DESKTOP, files=None):
+        if role == "reviewer":
+            self.code_review(repo)
         flow.role_begin(self.d, T, role, repo)
         self.git.files[self.load()["repos"][repo]["worktree"]].update(files or {})
         flow.role_end(self.d, T, role, repo)
@@ -654,6 +667,51 @@ class RoleTest(FlowTestCase):
         self.git.files[self.load()["repos"][DESKTOP]["worktree"]]["src/a.test.ts"] = "weaker"
         flow.role_begin(self.d, T, "implementer", DESKTOP)
         self.refused(flow.role_end, "implementer", DESKTOP)
+
+    def test_reviewer_starts_from_the_report_of_code_review(self):
+        self.to("review")
+        call = flow.status(self.d, T)["code_review"][DESKTOP]
+        self.assertIn(call["args"], self.refused(flow.role_begin, "reviewer", DESKTOP).next)
+        self.assertNotEqual(self.load()["repos"][DESKTOP]["role"]["name"], "reviewer")
+        self.code_review()
+        self.assertEqual(flow.role_begin(self.d, T, "reviewer", DESKTOP)["code_review"], call["report"])
+
+    def test_code_review_must_run_and_leave_a_report(self):
+        self.to("review")
+        self.code_review(report=None)
+        self.refused(flow.role_begin, "reviewer", DESKTOP)
+        self.code_review(report=" \n")
+        self.refused(flow.role_begin, "reviewer", DESKTOP)
+
+    def test_report_alone_does_not_replace_code_review(self):
+        self.to("review")
+        path = Path(flow.status(self.d, T)["code_review"][DESKTOP]["report"])
+        path.parent.mkdir()
+        path.write_text("No findings.")
+        self.refused(flow.role_begin, "reviewer", DESKTOP)
+
+    def test_code_review_of_an_old_commit_does_not_count(self):
+        self.to("review")
+        old = self.code_review()
+        flow.fix(self.d, T, "code", "bug")
+        self.pass_code((DESKTOP,), "red")
+        flow.advance(self.d, T, "verify")
+        self.pass_verify((DESKTOP,), "red")
+        flow.advance(self.d, T, "review")
+        new = flow.status(self.d, T)["code_review"][DESKTOP]
+        self.assertNotEqual((old["args"], old["report"]), (new["args"], new["report"]))
+        self.refused(flow.role_begin, "reviewer", DESKTOP)
+
+    def test_every_repository_has_its_own_code_review(self):
+        self.to("review", repos=(BACKEND, DESKTOP))
+        self.code_review(BACKEND)
+        flow.role_begin(self.d, T, "reviewer", BACKEND)
+        self.refused(flow.role_begin, "reviewer", DESKTOP)
+
+    def test_code_review_is_only_for_the_review(self):
+        self.to("code")
+        self.assertNotIn("code_review", flow.status(self.d, T))
+        self.assertNotIn("code_review", flow.role_begin(self.d, T, "implementer", DESKTOP))
 
     def test_role_begin_tells_what_the_role_needs(self):
         self.to("code")

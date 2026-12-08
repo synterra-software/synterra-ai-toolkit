@@ -1,13 +1,15 @@
-"""Skills of the synterra-dev plugin: which ones are needed, installed and really loaded."""
+"""Skills of the synterra-dev plugin: which ones are needed, installed and really loaded. And one of Claude Code."""
 import json
 import os
+import shlex
 from pathlib import Path
-from typing import List, Set
+from typing import Dict, List, Set
 
 from dt import config
 
 PLUGIN = "synterra-dev"
 PULL_REQUEST, REVIEW, TEST_PLAN = "pr-description", "pr-review", "qa-test-plan"
+CODE_REVIEW = "code-review"  # comes with Claude Code
 
 
 def full(name: str) -> str:
@@ -17,6 +19,18 @@ def full(name: str) -> str:
 def for_role(project: dict, role: str, repo: str) -> List[str]:
     names = list(project["repos"][repo]["skills"])
     return [full(name) for name in names + ([REVIEW] if role == "reviewer" else [])]
+
+
+def code_review(st: dict, repo: str) -> Dict[str, str]:
+    """How to call Claude Code's own review of a repository's current commit, and where its report belongs."""
+    box = st["repos"][repo]
+    name = "{}-{}".format(repo, box["head_sha"])
+    return {
+        # Always with a level: without one Claude Code takes the last one a person typed.
+        "args": "xhigh git -C {} diff {}..{}".format(shlex.quote(box["worktree"]), box["base_sha"], box["head_sha"]),
+        "report": str(config.ticket_dir(st["project"], st["ticket"]) / CODE_REVIEW / (name + ".md")),
+        "mark": CODE_REVIEW + ":" + name,
+    }
 
 
 # --- installed -----------------------------------------------------------------------------------

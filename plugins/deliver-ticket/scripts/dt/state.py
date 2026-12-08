@@ -18,7 +18,7 @@ NEXT = {
     "tests": "test-author пише тести, які падають; role-end, commit, evidence, потім advance --to code",
     "code": "implementer пише код; role-end, commit, check, потім advance --to verify",
     "verify": "verifier доводить кожен критерій; role-end, evidence, потім advance --to review (або fix)",
-    "review": "reviewer перевіряє зміни; role-end, findings, потім advance --to draft_pr (або fix)",
+    "review": "у кожному репозиторії code-review, потім reviewer з його звітом; role-end, findings, потім advance --to draft_pr (або fix)",
     "draft_pr": "завантаж скіл synterra-dev:pr-description, напиши опис PR для кожного репозиторію, publish, потім advance --to ci",
     "ci": "ci; коли все зелене — план для тестувальника за скілом synterra-dev:qa-test-plan і ready (критерій на око — спершу clarify --kind manual_check)",
     "ready": "роботу завершено: дай фінальний звіт",

@@ -353,6 +353,54 @@ class SkillsTest(HooksTestCase):
         self.assertEqual(skills.loaded(self.load()), set())
 
 
+class CodeReviewTest(HooksTestCase):
+    """Claude Code's own review: only of the ticket's commits, never in the cloud, never posting or fixing."""
+
+    def setUp(self):
+        super().setUp()
+        st = self.load()
+        st["stage"] = "review"
+        st["repos"]["taplo-desktop"].update(base_sha="a" * 40, head_sha="b" * 40)
+        state.save(st)
+        self.good = skills.code_review(self.load(), "taplo-desktop")["args"]
+
+    def call(self, args, skill="code-review", **extra):
+        given = {"skill": skill} if args is None else {"skill": skill, "args": args}
+        out = hooks.on_pretool(self.payload(tool_name="Skill", tool_input=given, **extra))
+        return out and out["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def ran(self):
+        return skills.code_review(self.load(), "taplo-desktop")["mark"] in skills.loaded(self.load())
+
+    def test_orchestrator_reviews_the_current_commit(self):
+        self.assertFalse(self.ran())
+        for args in (self.good, "  " + self.good.replace(" ", "  ") + "\n"):
+            self.assertIsNone(self.call(args))
+        self.assertTrue(self.ran())
+
+    def test_other_reviews_are_denied(self):
+        rest = self.good.split(" ", 1)[1]
+        for args in (
+            None, "", "ultra", "ultra " + rest, "max " + rest, rest, self.good + " --fix", self.good + " --comment",
+            "xhigh", "xhigh 116", self.good.replace("b" * 40, "c" * 40),
+        ):
+            self.assertIn("code-review", self.call(args), args)
+        for skill in ("code-review:code-review", "engineering:code-review", "review", "ultrareview"):
+            self.assertIn("code-review", self.call(self.good, skill), skill)
+        self.assertFalse(self.ran())
+
+    def test_subagents_do_not_start_it(self):
+        for kind in (REVIEWER, "general-purpose"):
+            self.assertIn("code-review", self.call(self.good, agent_id="a1", agent_type=kind))
+        self.assertFalse(self.ran())
+
+    def test_other_sessions_review_what_they_want(self):
+        self.assertIsNone(self.call("ultra", session_id="other"))
+
+    def test_the_team_review_skill_is_not_confused_with_it(self):
+        self.assertIsNone(self.call(None, "synterra-dev:pr-review", agent_id="a1", agent_type=REVIEWER))
+
+
 class PromptTest(HooksTestCase):
     """Only a message a person typed after the question counts as an answer in the terminal."""
 

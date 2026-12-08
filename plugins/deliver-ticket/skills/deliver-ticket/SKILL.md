@@ -59,9 +59,9 @@ Every time you need a role in a repository:
 
 1. `dt.py role-begin $ARGUMENTS --role <role> --repo <repo>`.
 2. Start the subagent `deliver-ticket:<role>`. Give it the ticket key and title and everything from the
-   output, word for word: worktree, commits, skills, test file patterns, checks, decisions people made and
-   the criteria. The output lists only the criteria of this repository; do not add others. Add what went
-   wrong if this is a fix. Wait until it finishes.
+   output, word for word: worktree, commits, skills, test file patterns, checks, decisions people made, the
+   criteria and, for the reviewer, the path of the `code_review` report. The output lists only the criteria of
+   this repository; do not add others. Add what went wrong if this is a fix. Wait until it finishes.
 3. `dt.py role-end $ARGUMENTS --role <role> --repo <repo>`. If it names files the role may not change,
    restore exactly those files with `git checkout -- <file>` (or remove a new one) and repeat.
 4. After test-author and implementer: `dt.py commit $ARGUMENTS --repo <repo> --message "<type>: <message>"`.
@@ -125,9 +125,19 @@ criterion is implemented elsewhere, correct its `repos` with `dt.py plan`.
 
 ## review
 
-Run `deliver-ticket:reviewer` in each repository, giving it the previous findings. Join the lists, keep the
-ids different, `dt.py findings $ARGUMENTS --file <file>`. No blocking findings →
-`dt.py advance $ARGUMENTS --to draft_pr`.
+Every repository is reviewed twice: first by Claude Code's own `code-review`, then by `deliver-ticket:reviewer`,
+who checks that report and reviews by `synterra-dev:pr-review`. The reviewer does not begin without the report.
+
+1. Take `args` and `report` of the repository from `code_review` in `dt.py status $ARGUMENTS`. Call the Skill tool
+   with `skill: "code-review"` and exactly these `args`. It usually works in the background: wait until it
+   finishes.
+2. Save its findings in the file `report`, word for word, also when there are none. Do not judge them and do not
+   fix anything: that is for the reviewer. If it failed, start it again; if it fails twice, `dt.py block`. Never
+   make a report up.
+3. Run `deliver-ticket:reviewer`, giving it the previous findings too.
+
+Then join the reviewers' lists, keep the ids different, `dt.py findings $ARGUMENTS --file <file>`. No blocking
+findings → `dt.py advance $ARGUMENTS --to draft_pr`. After a fix both reviews start over.
 
 ## draft_pr
 
