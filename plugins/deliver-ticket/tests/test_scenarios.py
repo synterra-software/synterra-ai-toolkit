@@ -148,6 +148,80 @@ class StopTest(fakes.World):
         self.assertEqual(self.load()["repos"][DESKTOP]["base_sha"], self.remote_sha(DESKTOP, "main"))
 
 
+class RecoveryTest(fakes.World):
+    """Ordinary events between runs must not end in a state nobody can leave."""
+
+    def again(self):
+        out = self.ok("start", "--session", "s2")
+        self.ok("plan", "--file", str(config.ticket_dir("taplo", TICKET) / "plan.json"))
+        return out["stage"]
+
+    def in_pull_request(self):
+        self.assertEqual(self.remote_sha(DESKTOP, BRANCH), self.load()["repos"][DESKTOP]["head_sha"])
+        self.assertEqual(len(self.github()["prs"]), 1)
+        self.assertFalse(self.github()["prs"][0]["isDraft"])
+
+    def test_person_pushed_between_runs(self):
+        self.go("ci")
+        self.person_pushes(DESKTOP, BRANCH, "src/person.ts")
+        self.assertEqual(self.again(), "code")
+        self.finish("code")
+        self.in_pull_request()
+
+    def test_person_pushed_during_the_run(self):
+        self.go("ci")
+        self.person_pushes(DESKTOP, BRANCH, "src/person.ts")
+        self.assertIn("інший коміт", self.dt("ready")[1]["error"])
+        self.assertEqual(self.ok("sync")["changed"], [DESKTOP])
+        self.finish("code")
+        self.in_pull_request()
+
+    def test_main_moved(self):
+        self.go("ci")
+        main = self.person_pushes(DESKTOP, "main", "src/other.ts")
+        self.assertEqual(self.ok("sync")["changed"], [DESKTOP])
+        self.assertEqual(self.load()["repos"][DESKTOP]["base_sha"], main)
+        self.finish("code")
+        self.in_pull_request()
+        self.assertEqual(self.remote_sha(DESKTOP, "main"), main)
+
+    def test_main_conflicts(self):
+        self.go("ci")
+        self.person_pushes(DESKTOP, "main", "src/a.ts")
+        code, out = self.dt("sync")
+        self.assertEqual(code, 2)
+        self.assertIn("src/a.ts", out["error"])
+        self.assertEqual(self.load()["stage"], "blocked")
+        worktree = Path(self.load()["repos"][DESKTOP]["worktree"])
+        import subprocess
+        self.assertNotEqual(subprocess.call(["git", "merge", "-q", "origin/main"], cwd=str(worktree), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL), 0)
+        (worktree / "src" / "a.ts").write_text("both\n")
+        self.git(worktree, "commit", "-qam", "resolved")
+        self.assertEqual(self.again(), "code")
+        self.finish("code")
+        self.in_pull_request()
+
+    def test_worktree_was_deleted(self):
+        import shutil
+        for stage in ("code", "verify"):
+            with self.subTest(stage):
+                if stage == "code":
+                    self.go(stage)
+                shutil.rmtree(str(config.ticket_dir("taplo", TICKET) / "worktrees"))
+                self.assertEqual(self.again(), stage)
+                self.work(stage, (DESKTOP,))
+                self.ok("advance", "--to", state.STAGES[state.STAGES.index(stage) + 1])
+        self.finish("review")
+        self.in_pull_request()
+
+    def test_commits_belong_to_another_account(self):
+        self.go("ci")
+        world = self.github()
+        world["authors"][BRANCH] = "my-other-account"
+        (self.fake / "github.json").write_text(json.dumps(world))
+        self.assertEqual(self.ok("start", "--session", "s2")["stage"], "ci")
+
+
 class KillTest(fakes.World):
     """The process dies right after an outside action; the second run must not repeat it."""
 

@@ -52,6 +52,7 @@ COMMANDS = {
     "check": (["--repo", "[--e2e]"], lambda d, a: flow.check(d, a.ticket, a.repo, a.e2e)),
     "evidence": (["--file"], lambda d, a: flow.evidence(d, a.ticket, _input(a.file))),
     "findings": (["--file"], lambda d, a: flow.findings(d, a.ticket, _input(a.file))),
+    "sync": ([], lambda d, a: flow.sync(d, a.ticket)),
     "advance": (["--to"], lambda d, a: flow.advance(d, a.ticket, a.to)),
     "fix": (["--to", "--reason"], lambda d, a: flow.fix(d, a.ticket, a.to, a.reason)),
     "publish": (["--bodies"], lambda d, a: flow.publish(d, a.ticket, Path(a.bodies))),

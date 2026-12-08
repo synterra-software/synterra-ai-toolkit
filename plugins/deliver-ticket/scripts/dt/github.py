@@ -105,6 +105,11 @@ def checks(org: str, repo: str, number: int) -> Dict[str, str]:
     return found
 
 
+def conflicting(org: str, repo: str, number: int) -> bool:
+    """GitHub starts no CI while a pull request conflicts with its base."""
+    return _json("pr", "view", str(number), "--repo", org + "/" + repo, "--json", "mergeable")["mergeable"] == "CONFLICTING"
+
+
 def rerun_failed(org: str, repo: str, sha: str) -> int:
     target = org + "/" + repo
     runs = _json("run", "list", "--repo", target, "--commit", sha, "--json", "databaseId,conclusion")
@@ -114,10 +119,9 @@ def rerun_failed(org: str, repo: str, sha: str) -> int:
     return len(failed)
 
 
-def foreign_work(org: str, repos: Iterable[str], ticket: str, login: str, own: Iterable[str] = ()) -> List[str]:
-    """Open pull requests and branches of this ticket that belong to somebody else."""
+def foreign_work(org: str, repos: Iterable[str], ticket: str, login: str, own: Dict[str, dict]) -> List[str]:
+    """Open pull requests and branches of this ticket that belong to somebody else; `own` is st["repos"]."""
     key = re.compile(r"(?<![A-Z0-9]){}(?![0-9])".format(re.escape(ticket)), re.IGNORECASE)
-    own = set(own)
     found = []
     for repo in repos:
         target = org + "/" + repo
@@ -135,11 +139,14 @@ def foreign_work(org: str, repos: Iterable[str], ticket: str, login: str, own: I
         for branch in names.split():
             if branch in reported or not key.search(branch):
                 continue
-            author = _gh(
-                "api", "repos/{}/commits/{}".format(target, quote("heads/" + branch)), "--jq", '.author.login // ""'
-            ).strip()
-            # A commit whose email is not linked to GitHub has no author; our own branch may look like that.
-            if author == login or (not author and branch in own):
+            sha, _, author = _gh(
+                "api", "repos/{}/commits/{}".format(target, quote("heads/" + branch)),
+                "--jq", '.sha + " " + (.author.login // "")',
+            ).strip().partition(" ")
+            # The email of our own commits may belong to another account or to none,
+            # and people may help in a pull request of ours.
+            ours = own.get(repo) or {}
+            if author == login or (branch == ours.get("branch") and (ours["pr"] or sha == ours["head_sha"])):
                 continue
             found.append("гілка {} у {} ({})".format(branch, repo, author or "автор невідомий"))
     return found

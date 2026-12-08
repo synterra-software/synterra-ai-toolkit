@@ -32,6 +32,10 @@ def _has_ref(cwd: PathLike, ref: str) -> bool:
     return proc.run(["git", "rev-parse", "--verify", "--quiet", ref], cwd=str(cwd)).code == 0
 
 
+def _ancestor(cwd: PathLike, older: str, newer: str) -> bool:
+    return proc.run(["git", "merge-base", "--is-ancestor", older, newer], cwd=str(cwd)).code == 0
+
+
 def ensure_clone(project: dict, repo: str) -> Path:
     path = config.home() / project["name"] / ".repos" / repo
     if not (path / ".git").is_dir():
@@ -50,27 +54,46 @@ def ensure_clone(project: dict, repo: str) -> Path:
 
 
 def ensure_worktree(project: dict, ticket: str, repo: str, branch: str) -> dict:
+    """The ticket's folder with everything people have pushed to its branch."""
     clone = ensure_clone(project, repo)
     path = config.ticket_dir(project["name"], ticket) / "worktrees" / repo
-    if path.exists():
-        current = _git(path, "branch", "--show-current").strip()
-        if current != branch:
-            raise GitError("У {} відкрито гілку {}, а не {}".format(path, current or "(жодної)", branch))
-        base = "origin/" + project["base"]
-        if not dirty(path) and proc.run(["git", "merge-base", "--is-ancestor", "HEAD", base], cwd=str(path)).code == 0:
-            _git(path, "merge", "-q", "--ff-only", base)  # nothing of ours yet, so start from the newest main
-    else:
+    base, published = "origin/" + project["base"], "refs/remotes/origin/" + branch
+    created = not path.exists()
+    if created:
         path.parent.mkdir(parents=True, exist_ok=True)
         _git(clone, "worktree", "prune")
         if _has_ref(clone, "refs/heads/" + branch):
             _git(clone, "worktree", "add", "-q", str(path), branch)
         else:
-            published = "refs/remotes/origin/" + branch
-            start = published if _has_ref(clone, published) else "origin/" + project["base"]
+            start = published if _has_ref(clone, published) else base
             _git(clone, "worktree", "add", "-q", "--no-track", "-b", branch, str(path), start)
+    else:
+        current = _git(path, "branch", "--show-current").strip()
+        if current != branch:
+            raise GitError("У {} відкрито гілку {}, а не {}".format(path, current or "(жодної)", branch))
+        if not dirty(path) and _ancestor(path, "HEAD", base):
+            _git(path, "merge", "-q", "--ff-only", base)  # nothing of ours yet, so start from the newest main
+    if _has_ref(path, published) and not _ancestor(path, published, "HEAD") and _ancestor(path, "HEAD", published):
+        if dirty(path):
+            _git(path, "stash", "push", "-q", "-u", "-m", "deliver-ticket")  # half-done work of an interrupted role
+        _git(path, "merge", "-q", "--ff-only", published)
     _copy_env(project, repo, path)
-    base_sha = _git(path, "merge-base", "HEAD", "origin/" + project["base"]).strip()
-    return {"worktree": str(path), "base_sha": base_sha}
+    base_sha = _git(path, "merge-base", "HEAD", base).strip()
+    return {"worktree": str(path), "base_sha": base_sha, "head_sha": head(path), "created": created}
+
+
+def merge(worktree: PathLike, ref: str, message: str) -> List[str]:
+    """Merges a ref if it has anything new. On a conflict changes nothing and returns the conflicting files."""
+    if not _has_ref(worktree, ref) or _ancestor(worktree, ref, "HEAD"):
+        return []
+    result = proc.run(["git", "merge", "-q", "-m", message, ref], cwd=str(worktree))
+    if result.code == 0:
+        return []
+    files = [p for p in _git(worktree, "diff", "--name-only", "--diff-filter=U", "-z").split("\0") if p]
+    proc.run(["git", "merge", "--abort"], cwd=str(worktree))
+    if not files:
+        raise GitError("git merge: " + (result.err or result.out).strip()[-600:])
+    return files
 
 
 def _copy_env(project: dict, repo: str, path: Path) -> None:

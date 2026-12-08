@@ -35,18 +35,19 @@ You need macOS, Python 3.8+, Node 22+, Git, the [GitHub CLI](https://cli.github.
 
 4. **GitHub:** `gh auth login`.
 
-5. **Jira.** Create an [API token](https://id.atlassian.com/manage-profile/security/api-tokens) and save it
-   in the Keychain. The command asks for the token; do not put it on the command line.
+5. **Jira.** Create an [API token](https://id.atlassian.com/manage-profile/security/api-tokens), copy it and
+   save it in the Keychain. The command takes it from the clipboard, so it does not stay in the shell history;
+   typed into the prompt of `security`, a token this long would be cut off.
 
    ```bash
-   security add-generic-password -a you@example.com -s jira-api-token -w
+   security add-generic-password -U -a you@example.com -s jira-api-token -w "$(pbpaste)"
    ```
 
 6. **Discord.** Someone who manages the channel creates a webhook: Edit Channel → Integrations → Webhooks →
    New Webhook → Copy URL. The URL is a secret. Save it the same way, then send a test message:
 
    ```bash
-   security add-generic-password -a deliver-ticket -s deliver-ticket-discord -w
+   security add-generic-password -U -a deliver-ticket -s deliver-ticket-discord -w "$(pbpaste)"
    ```
 
    ```bash
@@ -91,6 +92,9 @@ Everything happens under your own GitHub and Jira accounts.
 | 🎉 ready | Review the pull requests |
 
 Running the command again always continues from the step where it stopped. Press Esc to interrupt.
+
+You may push to the ticket branch too, for example to resolve a conflict with `main`: the next run takes your
+commits and tests everything again.
 
 After three failed fixes the ticket stops for good. To allow three more:
 

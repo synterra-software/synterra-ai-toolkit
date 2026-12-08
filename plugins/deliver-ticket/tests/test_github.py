@@ -104,7 +104,7 @@ class PullRequestTest(GithubTestCase):
 
     def test_nothing_here_can_merge(self):
         import inspect
-        self.assertNotIn("merge", inspect.getsource(github).lower().replace("merged", ""))
+        self.assertNotIn("merge", inspect.getsource(github).lower().replace("merged", "").replace("mergeable", ""))
 
 
 class ChecksTest(GithubTestCase):
@@ -133,6 +133,12 @@ class ChecksTest(GithubTestCase):
     def test_no_checks(self):
         self.assertEqual(self.checks(), {})
 
+    def test_conflict_with_the_base(self):
+        for answer, expected in (("CONFLICTING", True), ("MERGEABLE", False), ("UNKNOWN", False)):
+            self.rules = []
+            self.on("pr view", {"mergeable": answer})
+            self.assertEqual(github.conflicting(ORG, REPO, 5), expected)
+
     def test_rerun_only_failed(self):
         self.on("run list", [
             {"databaseId": 1, "conclusion": "success"}, {"databaseId": 2, "conclusion": "failure"},
@@ -145,12 +151,16 @@ class ChecksTest(GithubTestCase):
 
 
 class ForeignTest(GithubTestCase):
-    def foreign(self, prs=(), branches=(), author="", own=()):
+    def foreign(self, prs=(), branches=(), author="", own=None):
         self.rules = []
         self.on("pr list", list(prs))
         self.on("/branches", "\n".join(branches) + "\n")
-        self.on("/commits/", author + "\n")
-        return github.foreign_work(ORG, [REPO], "TAPLO-1", "me", own)
+        self.on("/commits/", "sha1 {}\n".format(author))
+        return github.foreign_work(ORG, [REPO], "TAPLO-1", "me", own or {})
+
+    @staticmethod
+    def own(head="sha1", pr=None, repo=REPO):
+        return {repo: {"branch": BRANCH, "head_sha": head, "pr": pr}}
 
     def test_nothing(self):
         self.assertEqual(self.foreign(branches=["main"]), [])
@@ -181,10 +191,17 @@ class ForeignTest(GithubTestCase):
 
     def test_branch_without_github_author(self):
         self.assertEqual(len(self.foreign(branches=[BRANCH], author="")), 1)
-        self.assertEqual(self.foreign(branches=[BRANCH], author="", own=[BRANCH]), [])
+        self.assertEqual(self.foreign(branches=[BRANCH], author="", own=self.own()), [])
 
-    def test_somebody_pushed_to_our_branch(self):
-        self.assertEqual(len(self.foreign(branches=[BRANCH], author="other", own=[BRANCH])), 1)
+    def test_our_commit_with_the_email_of_another_account(self):
+        self.assertEqual(self.foreign(branches=[BRANCH], author="other", own=self.own()), [])
+        self.assertEqual(len(self.foreign(branches=[BRANCH], author="other", own=self.own(repo="other-repo"))), 1)
+
+    def test_somebody_has_a_branch_with_the_same_name(self):
+        self.assertEqual(len(self.foreign(branches=[BRANCH], author="other", own=self.own("sha2"))), 1)
+
+    def test_somebody_helps_in_our_pull_request(self):
+        self.assertEqual(self.foreign(branches=[BRANCH], author="other", own=self.own("sha2", {"number": 5})), [])
 
 
 if __name__ == "__main__":

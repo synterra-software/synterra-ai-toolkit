@@ -44,7 +44,7 @@ class CliTest(helpers.HomeTestCase):
         self.assertIn("deliver TAPLO-1", out["error"])
 
     def test_input_file(self):
-        self.saved(stage="tests", criteria=[{"id": "AC1", "text": "x"}])
+        self.saved(stage="tests", criteria=[{"id": "AC1", "text": "x", "repos": ["taplo-desktop"]}])
         path = self.home / "e.json"
         path.write_text(json.dumps([{"criterion": "AC1", "kind": "manual", "reason": "на око"}]))
         code, out = self.dt("evidence", "TAPLO-1", "--file", str(path))

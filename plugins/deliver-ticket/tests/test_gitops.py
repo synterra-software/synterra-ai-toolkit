@@ -241,6 +241,109 @@ class PushTest(GitTestCase):
         self.assertEqual(self.remote_sha(BRANCH), other_sha)
 
 
+class PeopleTest(GitTestCase):
+    """People push to the ticket branch and to main while the ticket is in progress."""
+
+    def published(self):
+        path = self.worktree()
+        (path / "src" / "ours.ts").write_text("ours\n")
+        gitops.commit(path, "feat: ours")
+        gitops.push(path, BRANCH, "main", TICKET)
+        return path
+
+    def push(self, branch, name="src/person.ts"):
+        git(self.seed, "fetch", "-q")
+        git(self.seed, "checkout", "-q", branch)
+        (self.seed / name).write_text("person\n")
+        git(self.seed, "add", "-A")
+        git(self.seed, "commit", "-qm", "person")
+        git(self.seed, "push", "-q", "origin", branch)
+        return git(self.seed, "rev-parse", "HEAD")
+
+    def ensure(self):
+        return gitops.ensure_worktree(self.project, TICKET, REPO, BRANCH)
+
+    def test_their_commits_are_taken(self):
+        path = self.published()
+        person = self.push(BRANCH)
+        made = self.ensure()
+        self.assertEqual((made["head_sha"], made["created"], gitops.head(path)), (person, False, person))
+
+    def test_their_commits_are_taken_into_a_lost_folder(self):
+        path = self.published()
+        person = self.push(BRANCH)
+        import shutil
+        shutil.rmtree(str(path))
+        made = self.ensure()
+        self.assertEqual((made["head_sha"], made["created"]), (person, True))
+
+    def test_merge_of_main_made_on_github_moves_the_base(self):
+        self.published()
+        main = self.push("main")
+        git(self.seed, "checkout", "-q", BRANCH)
+        git(self.seed, "merge", "-q", "--no-edit", "origin/main")
+        git(self.seed, "push", "-q", "origin", BRANCH)
+        self.assertEqual(self.ensure()["base_sha"], main)
+
+    def test_half_done_work_is_put_aside(self):
+        path = self.published()
+        (path / "src" / "person.ts").write_text("ours\n")
+        person = self.push(BRANCH)
+        self.assertEqual(self.ensure()["head_sha"], person)
+        self.assertFalse(gitops.dirty(path))
+        self.assertIn("deliver-ticket", git(path, "stash", "list"))
+
+    def test_half_done_work_stays_when_nobody_pushed(self):
+        path = self.published()
+        (path / "src" / "ours.ts").write_text("more\n")
+        self.ensure()
+        self.assertTrue(gitops.dirty(path))
+
+    def test_unpushed_commits_stay(self):
+        path = self.published()
+        (path / "src" / "ours.ts").write_text("more\n")
+        sha = gitops.commit(path, "feat: more")
+        self.push(BRANCH)
+        self.assertEqual(self.ensure()["head_sha"], sha)
+        self.assertEqual(gitops.merge(path, "origin/" + BRANCH, "chore: merge"), [])
+        self.assertTrue((path / "src" / "person.ts").exists())
+        gitops.push(path, BRANCH, "main", TICKET)
+
+    def test_merge_of_new_main(self):
+        path = self.published()
+        self.push("main")
+        self.ensure()
+        self.assertEqual(gitops.merge(path, "origin/main", "chore: merge main"), [])
+        self.assertTrue((path / "src" / "person.ts").exists())
+        self.assertEqual(git(path, "log", "-1", "--format=%s"), "chore: merge main")
+        self.assertFalse(gitops.dirty(path))
+
+    def test_conflict_changes_nothing(self):
+        path = self.published()
+        self.push("main", "src/ours.ts")
+        before = self.ensure()["head_sha"]
+        self.assertEqual(gitops.merge(path, "origin/main", "chore: merge main"), ["src/ours.ts"])
+        self.assertEqual((gitops.head(path), gitops.dirty(path)), (before, False))
+        self.assertNotEqual(subprocess.call(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=str(path), stdout=subprocess.DEVNULL), 0)
+
+    def test_nothing_to_merge(self):
+        path = self.published()
+        before = gitops.head(path)
+        for ref in ("origin/main", "origin/" + BRANCH, "origin/missing"):
+            self.assertEqual(gitops.merge(path, ref, "chore: merge"), [])
+        self.assertEqual(gitops.head(path), before)
+
+    def test_restore(self):
+        path = self.worktree()
+        (path / "src" / "a.ts").write_text("x")
+        (path / "src" / "new.ts").write_text("x")
+        git(path, "add", "src/new.ts")
+        (path / "node_modules").mkdir()
+        gitops.restore(path)
+        self.assertFalse(gitops.dirty(path))
+        self.assertTrue((path / "node_modules").exists() and (path / ".env").exists())
+
+
 class ProcTest(helpers.HomeTestCase):
     def test_result(self):
         result = proc.run(["sh", "-c", "echo out; echo err >&2; exit 3"])

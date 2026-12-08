@@ -27,6 +27,8 @@ def _inline(node: dict) -> str:
             href = (mark.get("attrs") or {}).get("href")
             if mark.get("type") == "link" and href and href != value:
                 value = "{} ({})".format(value, href)
+        if any(mark.get("type") == "strike" for mark in node.get("marks") or []):
+            value = "~~{}~~".format(value)  # crossed out, so no longer a requirement
         return value
     if kind == "hardBreak":
         return "\n"
@@ -60,7 +62,7 @@ def _blocks(nodes: List[dict]) -> List[str]:
             lines.append("#" * ((node.get("attrs") or {}).get("level") or 1) + " " + _inline(node))
         elif kind == "rule":
             lines.append("---")
-        elif children and all(child.get("type") in BLOCKS for child in children):
+        elif any(child.get("type") in BLOCKS for child in children):
             lines += _blocks(children)
         else:
             value = _inline(node)

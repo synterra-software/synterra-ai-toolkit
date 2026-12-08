@@ -28,7 +28,7 @@ keeps the state.
 - **You do not write code.** You may write files only in the ticket's `folder` (from `dt.py status`).
   Commits, pushes, pull requests, Jira and Discord happen only through `dt.py`.
 - **One subagent per worktree at a time.** Never run two on the same repository.
-- **Long commands** (`plan`, `check`, `ci`, the first `preflight`) take up to 30 minutes. Run them with
+- **Long commands** (`plan`, `check`, `sync`, `ci`, the first `preflight`) take up to 30 minutes. Run them with
   `run_in_background: true` and wait for the result. Run no other `dt.py` command meanwhile.
 - **Nothing that costs money:** no `claude` commands, cloud sessions, `/code-review ultra` or project
   scripts that call paid services.
@@ -39,8 +39,10 @@ keeps the state.
 1. `dt.py preflight`. It prints the accounts, warnings and the paths of the clones.
 2. `dt.py start $ARGUMENTS --session ${CLAUDE_SESSION_ID}`.
 
-Then follow the stage it prints; after an interruption it is the stage where the work stopped:
+Then follow the stage it prints; after an interruption it is the stage where the work stopped, or `code` if
+people pushed commits that have to be tested again:
 
+- `next` asks for `plan` → run it with the `plan.json` that is already in `folder`.
 - `needs_clarification` with answers → see "Questions". Without answers, say that the ticket is still
   waiting and stop.
 - `ready` → if `next` asks to finish Jira, run `dt.py ready $ARGUMENTS`. Then give the final report.
@@ -151,7 +153,8 @@ When it fails, read `gh run view <id> --log-failed` and use the table below.
 | A criterion looks wrong or impossible | `dt.py clarify`. Never drop it or make it easier yourself |
 | The ticket text changed | Read it again, `dt.py plan` with the new criteria |
 | CI failed because of GitHub or the network | `dt.py ci $ARGUMENTS --retry-infra` |
-| Access, network, a missing service, somebody else's commits | `dt.py block $ARGUMENTS --reason "…"` with the exact step for the person |
+| Somebody pushed to the ticket branch, the pull request conflicts with `main`, or CI fails on something that passes here | `dt.py sync $ARGUMENTS`. If it changed something, go on from the stage it prints |
+| Access, network, a missing service | `dt.py block $ARGUMENTS --reason "…"` with the exact step for the person |
 
 A fix is counted: after the third one the ticket stops. Understand the cause before you spend one. The
 expected failure of new tests is not a fix. If the limit stops the ticket, only the person can allow more:

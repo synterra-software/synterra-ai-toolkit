@@ -61,6 +61,16 @@ class AdfTest(unittest.TestCase):
         link = {"type": "text", "text": "design", "marks": [{"type": "link", "attrs": {"href": "https://figma"}}]}
         self.assertEqual(jira.adf_to_text(doc(paragraph(link))), "design (https://figma)")
 
+    def test_crossed_out_text_is_marked(self):
+        old = {"type": "text", "text": "old way", "marks": [{"type": "strong"}, {"type": "strike"}]}
+        self.assertEqual(jira.adf_to_text(doc(paragraph(old, " new way"))), "~~old way~~ new way")
+
+    def test_list_stays_a_list_next_to_an_unknown_block(self):
+        unknown = {"type": "extension", "attrs": {"extensionKey": "x"}}
+        for kind in ("panel", "expand", "layoutColumn"):
+            tree = doc({"type": kind, "content": [bullets("Given A, then B", "Given C, then D"), unknown]})
+            self.assertEqual(jira.adf_to_text(tree).splitlines(), ["- Given A, then B", "- Given C, then D"])
+
     def test_empty_description(self):
         self.assertEqual(jira.adf_to_text(None), "")
 

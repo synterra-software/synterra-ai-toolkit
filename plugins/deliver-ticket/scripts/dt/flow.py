@@ -14,6 +14,7 @@ from dt.jira import JiraError
 BRANCH_TYPES = ("feature", "bugfix", "hotfix", "chore")
 ROLE_STAGE = {"test-author": "tests", "implementer": "code", "verifier": "verify", "reviewer": "review"}
 POLL_SECONDS = 30
+PREPARE = "виконай plan ще раз із тим самим plan.json: робочі папки треба підготувати заново"
 NEXT = state.NEXT
 
 
@@ -73,6 +74,13 @@ def _repo(st: dict, name: str) -> dict:
     return st["repos"][name]
 
 
+def _prepared(st: dict, name: str) -> dict:
+    box = _repo(st, name)
+    if not box["baseline"]:
+        raise Refused("Робочу папку {} ще не підготовлено".format(name), PREPARE)
+    return box
+
+
 def _text(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
@@ -110,6 +118,8 @@ def _summary(st: dict) -> dict:
     }
     out["discord_error"] = st["discord"]["error"]
     out["next"] = NEXT[st["stage"]]
+    if st["stage"] in state.STAGES[1:-1] and not all(repo["baseline"] for repo in st["repos"].values()):
+        out["next"] = PREPARE
     if st["stage"] == "ready" and not st["jira_synced"]:
         out["next"] = "PR готові, лишилося оновити Jira: виконай ready ще раз"
     return out
@@ -154,8 +164,7 @@ def start(d: Deps, ticket: str, session: str) -> dict:
         raise Refused("Тікет у Jira вже має статус «{}»".format(issue["status_name"]))
     if issue["assignee"] and issue["assignee"]["id"] != me["id"]:
         raise Refused("Тікет призначено на іншу людину: " + issue["assignee"]["name"])
-    own = [repo["branch"] for repo in st["repos"].values()] if st else []
-    foreign = d.github.foreign_work(project["github_org"], project["repos"], ticket, login, own)
+    foreign = d.github.foreign_work(project["github_org"], project["repos"], ticket, login, st["repos"] if st else {})
     if foreign:
         raise Refused("Над тікетом уже хтось працює: " + "; ".join(foreign))
 
@@ -186,10 +195,63 @@ def start(d: Deps, ticket: str, session: str) -> dict:
             jira.assign(ticket, me["id"])
         if issue["status"] not in [t["status"] for t in project["jira"]["transitions"].values()]:
             jira.transition(ticket, "in_progress")
+        _reconcile(d, project, st)
     out = dict(_summary(st), ticket=issue, parent=_parent(jira, issue), comments=jira.replies(ticket, "0"))
     if waiting:
         out["answers"] = jira.replies(ticket, st["clarification"]["comment_id"])
     return out
+
+
+def _adopt(st: dict, name: str, made: dict) -> bool:
+    """Takes the repository as Git really has it. An unknown commit has to be tested again."""
+    box = st["repos"][name]
+    moved = made["head_sha"] != box["head_sha"]
+    box.update(worktree=made["worktree"], base_sha=made["base_sha"], head_sha=made["head_sha"])
+    if moved or made["created"]:
+        box.update(role=None, baseline=False)
+    if moved and state.STAGES.index(st["stage"]) > state.STAGES.index("code"):
+        state.back(st, "code")
+    return moved
+
+
+def _reconcile(d: Deps, project: dict, st: dict) -> None:
+    """Since the last run people may have pushed and folders may have been deleted."""
+    for name, box in st["repos"].items():
+        _adopt(st, name, d.gitops.ensure_worktree(project, st["ticket"], name, box["branch"]))
+    if st["repos"]:
+        _save(d, st)
+
+
+def sync(d: Deps, ticket: str) -> dict:
+    """Brings the ticket branches up to date: commits people pushed to them and the newest main."""
+    project, st = _working(ticket, *state.STAGES[1:-1])
+    for name, box in st["repos"].items():
+        if box["role"] and "before" in box["role"]:
+            raise Refused("Спершу заверши роль {} у {}".format(box["role"]["name"], name), "role-end")
+        if d.gitops.dirty(box["worktree"]):
+            raise Refused("У {} є незакомічені зміни".format(name), "commit або поверни ці файли")
+    changed = []
+    for name, box in st["repos"].items():
+        d.gitops.ensure_worktree(project, ticket, name, box["branch"])
+        for source in (box["branch"], project["base"]):
+            files = d.gitops.merge(box["worktree"], "origin/" + source, "chore: merge " + source)
+            if files:
+                break
+        if _adopt(st, name, d.gitops.ensure_worktree(project, ticket, name, box["branch"])):
+            changed.append(name)
+        if files:
+            folder = box["worktree"].replace(str(Path.home()) + os.sep, "~/", 1)
+            reason = (
+                "{0}: конфлікт із {1} у файлах {2}. У папці {3} виконайте git merge origin/{1}, розв'яжіть конфлікт, "
+                "зробіть коміт і запустіть deliver {4}".format(name, source, ", ".join(files), folder, ticket)
+            )
+            _block(d, st, "conflict", reason)
+            raise Refused(reason, NEXT["blocked"])
+    _save(d, st)
+    for name, box in st["repos"].items():
+        if not box["baseline"]:
+            _baseline(d, project, st, name)
+    return dict(_summary(st), changed=changed)
 
 
 # --- plan ----------------------------------------------------------------------------------------
@@ -273,15 +335,12 @@ def plan(d: Deps, ticket: str, data: dict) -> dict:
         state.back(st, "tests")
 
     for name in data["repos"]:
-        repo = st["repos"].get(name)
-        if repo and repo["baseline"]:
-            continue
-        made = d.gitops.ensure_worktree(project, ticket, name, branch)
-        st["repos"][name] = {
-            "branch": branch, "worktree": made["worktree"], "base_sha": made["base_sha"],
-            "head_sha": d.gitops.head(made["worktree"]), "pr": None, "checks": {}, "reviewed": None,
-            "role": None, "baseline": False,
-        }
+        box = st["repos"].setdefault(name, {
+            "branch": branch, "worktree": None, "base_sha": None, "head_sha": None, "pr": None, "checks": {},
+            "reviewed": None, "role": None, "baseline": False,
+        })
+        if not box["baseline"]:
+            _adopt(st, name, d.gitops.ensure_worktree(project, ticket, name, branch))
     _save(d, st)
     for name in data["repos"]:
         if not st["repos"][name]["baseline"]:
@@ -303,7 +362,8 @@ def _baseline(d: Deps, project: dict, st: dict, name: str) -> None:
     if clean:
         d.gitops.restore(repo["worktree"])  # what the commands rewrote belongs to no role
     if code:
-        reason = "{}: команда «{}» не проходить на {} ще до змін".format(name, command, project["base"])
+        where = " на {} ще до змін".format(project["base"]) if repo["head_sha"] == repo["base_sha"] else ""
+        reason = "{}: команда «{}» не проходить{}".format(name, command, where)
         _block(d, st, "baseline", reason)
         raise Refused(reason + "\n" + tail, NEXT["blocked"])
     repo["baseline"] = True
@@ -316,7 +376,7 @@ def role_begin(d: Deps, ticket: str, role: str, repo: str) -> dict:
     if role not in roles.ROLES:
         raise Refused("Немає такої ролі: " + role)
     project, st = _working(ticket, ROLE_STAGE[role])
-    box = _repo(st, repo)
+    box = _prepared(st, repo)
     opened = box["role"] if box["role"] and "before" in box["role"] else None
     if opened and opened["name"] != role:
         raise Refused("Спершу заверши роль " + opened["name"], "role-end")
@@ -424,7 +484,7 @@ def _remote_services(worktree: str) -> List[str]:
 
 def check(d: Deps, ticket: str, repo: str, e2e: bool = False) -> dict:
     project, st = _working(ticket)
-    box, settings = _repo(st, repo), project["repos"][repo]
+    box, settings = _prepared(st, repo), project["repos"][repo]
     commands = settings["checks"]
     if e2e:
         if "e2e" not in settings:
@@ -713,6 +773,10 @@ def ci(d: Deps, ticket: str, retry_infra: bool = False) -> dict:
             for name, box in st["repos"].items():
                 current = d.github.checks(org, name, box["pr"]["number"])
                 seen[name] = {check: current.get(check, "missing") for check in project["repos"][name]["ci"]}
+            conflicts = [
+                name for name, checks in seen.items()
+                if "missing" in checks.values() and d.github.conflicting(org, name, st["repos"][name]["pr"]["number"])
+            ]
             errors = 0
         except GithubError:
             errors += 1
@@ -720,6 +784,9 @@ def ci(d: Deps, ticket: str, retry_infra: bool = False) -> dict:
                 raise
         else:
             results = [result for checks in seen.values() for result in checks.values()]
+            if conflicts:
+                return {"passed": False, "timeout": False, "checks": seen, "conflicts": conflicts,
+                        "next": "PR конфліктує з {}, тому CI не запускається: sync".format(project["base"])}
             if "fail" in results:
                 return {"passed": False, "timeout": False, "checks": seen,
                         "next": "причина в коді чи тестах — fix; збій мережі або GitHub — ci --retry-infra"}
@@ -851,4 +918,5 @@ def resolve(d: Deps, ticket: str, data: dict) -> dict:
     st["clarify_round"] += 1
     state.resume(st, st["session"])
     _save(d, st)
+    _reconcile(d, project, st)
     return _summary(st)

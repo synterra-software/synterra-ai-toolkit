@@ -6,6 +6,7 @@ from pathlib import Path
 
 import helpers
 from dt import config, flow, hooks, jira as jira_module, proc, state
+from dt.github import GithubError
 
 T = "TAPLO-1"
 DESKTOP, BACKEND = "taplo-desktop", "taplo-backend"
@@ -64,6 +65,7 @@ class FakeGithub:
         self.calls = []
         self.prs = {}
         self.ci = {}
+        self.conflicts = set()
         self.foreign = []
         self.git = None
 
@@ -91,6 +93,9 @@ class FakeGithub:
         answers = self.ci.get(repo, [{"checks": "pass"}])
         return answers.pop(0) if len(answers) > 1 else answers[0]
 
+    def conflicting(self, org, repo, number):
+        return repo in self.conflicts
+
     def mark_ready(self, org, repo, number):
         self.calls.append(("ready", repo))
         self.prs[repo]["draft"] = False
@@ -113,6 +118,8 @@ class FakeGit:
         self.files = {}
         self.pushed = {}
         self.calls = []
+        self.lost = set()  # repositories whose folder has been deleted
+        self.merges = {}  # (repository, ref): the new commit, or the list of conflicting files
 
     def ensure_clone(self, project, repo):
         return self.home / "clone" / repo
@@ -123,7 +130,16 @@ class FakeGit:
         self.heads.setdefault(str(path), "base")
         self.files.setdefault(str(path), {})
         self.calls.append(("worktree", repo, branch))
-        return {"worktree": str(path), "base_sha": "base"}
+        created = repo in self.lost or ("made", repo) not in self.calls
+        self.lost.discard(repo)
+        self.calls.append(("made", repo))
+        return {"worktree": str(path), "base_sha": "base", "head_sha": self.heads[str(path)], "created": created}
+
+    def merge(self, worktree, ref, message):
+        result = self.merges.pop((Path(worktree).name, ref), [])
+        if isinstance(result, str):
+            self.heads[worktree], result = result, []
+        return result
 
     def head(self, worktree):
         return self.heads[worktree]
@@ -921,6 +937,131 @@ class FixTest(FlowTestCase):
         self.refused(flow.advance, "review")
 
 
+class RecoveryTest(FlowTestCase):
+    """A new run starts from what Git really has."""
+
+    def path(self):
+        return str(self.home / "w" / DESKTOP)
+
+    def test_commits_of_people_are_tested_again(self):
+        self.to("ci")
+        pr = self.load()["repos"][DESKTOP]["pr"]
+        self.git.heads[self.path()] = "person"
+        out = flow.start(self.d, T, "s2")
+        st = self.load()
+        self.assertEqual((out["stage"], st["repos"][DESKTOP]["head_sha"], st["fix_cycles"]), ("code", "person", 0))
+        self.assertIn("plan", out["next"])
+        self.assertIn("plan", self.refused(flow.role_begin, "implementer", DESKTOP).next)
+        self.assertIn("plan", self.refused(flow.check, DESKTOP).next)
+        self.commands.clear()
+        flow.plan(self.d, T, self.plan_file())
+        self.assertEqual(self.commands, [(DESKTOP, "npm ci --ignore-scripts")])
+        self.assertEqual(self.load()["repos"][DESKTOP]["pr"], pr)
+        flow.check(self.d, T, DESKTOP)
+        flow.advance(self.d, T, "verify")
+
+    def test_early_stage_stays(self):
+        self.to("tests")
+        self.git.heads[self.path()] = "person"
+        self.assertEqual(flow.start(self.d, T, "s2")["stage"], "tests")
+        self.assertEqual(self.load()["repos"][DESKTOP]["head_sha"], "person")
+
+    def test_lost_folder_is_prepared_again(self):
+        self.to("verify")
+        self.git.lost.add(DESKTOP)
+        out = flow.start(self.d, T, "s2")
+        self.assertEqual(out["stage"], "verify")
+        self.assertIn("plan", out["next"])
+        self.refused(flow.role_begin, "verifier", DESKTOP)
+        flow.plan(self.d, T, self.plan_file())
+        self.assertEqual(flow.status(self.d, T)["stage"], "verify")
+        flow.role_begin(self.d, T, "verifier", DESKTOP)
+
+    def test_role_in_a_lost_folder_begins_anew(self):
+        self.to("code")
+        flow.role_begin(self.d, T, "implementer", DESKTOP)
+        self.git.lost.add(DESKTOP)
+        flow.start(self.d, T, "s2")
+        self.assertIsNone(self.load()["repos"][DESKTOP]["role"])
+
+    def test_interrupted_role_goes_on(self):
+        self.to("code")
+        flow.role_begin(self.d, T, "implementer", DESKTOP)
+        flow.start(self.d, T, "s2")
+        self.assertEqual(flow.status(self.d, T)["repos"][DESKTOP]["role"], "implementer")
+        flow.role_end(self.d, T, "implementer", DESKTOP)
+
+    def test_folder_lost_while_waiting_for_an_answer(self):
+        self.to("tests")
+        flow.clarify(self.d, T, "question", "Which colour?")
+        self.git.lost.add(DESKTOP)
+        self.assertEqual(flow.start(self.d, T, "s2")["stage"], "needs_clarification")
+        self.person_types()
+        self.assertIn("plan", flow.resolve(self.d, T, {"source": "terminal", "answer": "Red"})["next"])
+
+    def test_own_branches_are_known(self):
+        self.to("ci")
+        seen = []
+        self.github.foreign_work = lambda org, repos, ticket, login, own: seen.append(own) or []
+        flow.start(self.d, T, "s2")
+        self.assertEqual(seen[0][DESKTOP]["branch"], "feature/TAPLO-1-close-button")
+        self.assertEqual(seen[0][DESKTOP]["pr"]["number"], 5)
+
+
+class SyncTest(FlowTestCase):
+    """Brings the ticket branches up to date with GitHub."""
+
+    def test_new_main_is_tested_again(self):
+        self.to("ci")
+        self.git.merges[(DESKTOP, "origin/main")] = "merged"
+        self.commands.clear()
+        out = flow.sync(self.d, T)
+        st = self.load()
+        self.assertEqual((out["changed"], st["stage"], st["fix_cycles"]), ([DESKTOP], "code", 0))
+        self.assertEqual(st["repos"][DESKTOP]["head_sha"], "merged")
+        self.assertEqual(self.commands, [(DESKTOP, "npm ci --ignore-scripts")])
+        flow.check(self.d, T, DESKTOP)
+
+    def test_commits_of_people_come_first(self):
+        self.to("ci")
+        self.git.merges[(DESKTOP, "origin/feature/TAPLO-1-close-button")] = "with-person"
+        self.assertEqual(flow.sync(self.d, T)["changed"], [DESKTOP])
+        self.assertEqual(self.load()["repos"][DESKTOP]["head_sha"], "with-person")
+
+    def test_nothing_new(self):
+        self.to("ci")
+        self.commands.clear()
+        out = flow.sync(self.d, T)
+        self.assertEqual((out["changed"], out["stage"], self.commands), ([], "ci", []))
+
+    def test_conflict_stops_with_the_exact_step(self):
+        self.to("ci")
+        self.git.merges[(DESKTOP, "origin/main")] = ["src/a.ts", "src/b.ts"]
+        self.refused(flow.sync)
+        st = self.load()
+        self.assertEqual(st["stage"], "blocked")
+        for part in ("src/a.ts, src/b.ts", st["repos"][DESKTOP]["worktree"], "git merge origin/main", "deliver " + T):
+            self.assertIn(part, st["blocked"]["reason"])
+        self.git.heads[st["repos"][DESKTOP]["worktree"]] = "resolved"
+        self.assertEqual(flow.start(self.d, T, "s2")["stage"], "code")
+
+    def test_unfinished_work_is_not_touched(self):
+        self.to("code")
+        self.role("implementer", files={"src/a.ts": "c"})
+        self.git.merges[(DESKTOP, "origin/main")] = "merged"
+        self.refused(flow.sync)
+        self.assertNotEqual(self.load()["repos"][DESKTOP]["head_sha"], "merged")
+
+    def test_running_role_is_not_touched(self):
+        self.to("code")
+        flow.role_begin(self.d, T, "implementer", DESKTOP)
+        self.assertIn("implementer", str(self.refused(flow.sync)))
+
+    def test_there_is_nothing_to_sync_before_the_plan(self):
+        flow.start(self.d, T, "s1")
+        self.refused(flow.sync)
+
+
 class PublishTest(FlowTestCase):
     def test_body_has_proofs_and_related_pull_requests(self):
         self.to("draft_pr", (BACKEND, DESKTOP))
@@ -1021,6 +1162,22 @@ class CiTest(FlowTestCase):
         out = flow.ci(self.d, T)
         self.assertEqual((out["passed"], out["timeout"]), (False, True))
         self.assertEqual(sum(self.slept), 30 * 60)
+
+    def test_conflict_with_main_is_not_a_broken_ci(self):
+        self.to("ci")
+        self.github.ci[DESKTOP] = [{}]
+        self.github.conflicts = {DESKTOP}
+        out = flow.ci(self.d, T)
+        self.assertEqual((out["passed"], out["conflicts"], self.slept), (False, [DESKTOP], []))
+        self.assertIn("sync", out["next"])
+
+    def test_one_network_failure_while_asking_about_a_conflict(self):
+        self.to("ci")
+        self.github.ci[DESKTOP] = [{}, {"checks": "pass"}]
+        def fail(*args):
+            raise GithubError("network")
+        self.github.conflicting = fail
+        self.assertTrue(flow.ci(self.d, T)["passed"])
 
     def test_infra_retries_are_separate(self):
         self.to("ci")

@@ -54,7 +54,7 @@ def view(pr):
     rollup = [] if result == "NONE" else [
         {{"__typename": "CheckRun", "name": "checks", "status": "COMPLETED", "conclusion": result}}
     ]
-    return dict(pr, headRefOid=sha(pr["repo"], pr["headRefName"]), statusCheckRollup=rollup)
+    return dict(pr, headRefOid=sha(pr["repo"], pr["headRefName"]), statusCheckRollup=rollup, mergeable="MERGEABLE")
 
 
 def find(number):
@@ -67,7 +67,8 @@ elif args[0] == "api" and "/branches" in args[2]:
     repo = args[2].split("/branches")[0].split("repos/")[1]
     subprocess.run(["git", "-C", bare(repo), "for-each-ref", "--format=%(refname:short)", "refs/heads"])
 elif args[0] == "api" and "/commits/" in args[1]:
-    print(world["authors"].get(args[1].split("/commits/heads/")[1], "octocat"))
+    repo, branch = args[1].split("repos/")[1].split("/commits/heads/")
+    print(sha(repo, branch), world["authors"].get(branch, "octocat"))
 elif args[:2] == ["pr", "list"]:
     print(json.dumps([
         view(p) for p in world["prs"]
@@ -354,6 +355,26 @@ class World(helpers.HomeTestCase):
             self.ok("findings", "--file", self.file("findings.json", []))
         elif stage == "draft_pr":
             self.publish(repos)
+
+    def finish(self, stage, repos=(DESKTOP,)):
+        """Walks from a stage to ready."""
+        for current, following in zip(state.STAGES, state.STAGES[1:]):
+            if state.STAGES.index(current) >= state.STAGES.index(stage) and current != "ci":
+                self.work(current, repos)
+                self.ok("advance", "--to", following)
+        self.assertTrue(self.ok("ci")["passed"])
+        self.ok("ready")
+
+    def person_pushes(self, repo, branch, name, text="person\n"):
+        seed = self.fake / "seed" / repo
+        self.git(seed, "fetch", "-q")
+        self.git(seed, "checkout", "-q", branch)
+        self.git(seed, "merge", "-q", "--ff-only", "origin/" + branch)
+        (seed / name).write_text(text)
+        self.git(seed, "add", "-A")
+        self.git(seed, "commit", "-qm", "person")
+        self.git(seed, "push", "-q", "origin", branch)
+        return self.git(seed, "rev-parse", "HEAD")
 
     def publish(self, repos=(DESKTOP,), run=None):
         for repo in repos:
