@@ -10,6 +10,12 @@
       "source": "./",
       "description": "Synterra shared frontend, React, Next.js, backend, NestJS, Supabase, Electron, PR workflow, code review, and QA test plan skills",
       "version": "0.8.0"
+    },
+    {
+      "name": "deliver-ticket",
+      "source": "./plugins/deliver-ticket",
+      "description": "Takes a Jira ticket to a pull request that is ready for review: tests, code, verification, review, PR and CI",
+      "version": "0.1.0"
     }
   ]
 }

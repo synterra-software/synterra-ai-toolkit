@@ -1,0 +1,10 @@
+{
+  "name": "deliver-ticket",
+  "description": "Takes a Jira ticket with acceptance criteria through tests, code, independent verification, review, pull requests and CI, and stops when the pull requests are ready for human review.",
+  "version": "0.1.0",
+  "author": {
+    "name": "Synterra Engineering",
+    "email": "admin@synterra.software"
+  },
+  "keywords": ["jira", "pull-request", "automation", "orchestrator", "workflow"]
+}

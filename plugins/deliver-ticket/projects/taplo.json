@@ -1,0 +1,47 @@
+{
+  "name": "taplo",
+  "jira": {
+    "site": "https://synterrasoftware.atlassian.net",
+    "key": "TAPLO",
+    "transitions": {
+      "in_progress": {"id": "21", "status": "10895"},
+      "in_review": {"id": "3", "status": "10930"}
+    }
+  },
+  "github_org": "synterra-software",
+  "base": "main",
+  "context_repos": ["taplo-specs"],
+  "forbidden_scripts": ["knowledge:", "chat:evaluate", "search:backfill", "search:benchmark"],
+  "fix_limit": 3,
+  "infra_retry_limit": 2,
+  "check_timeout_min": 30,
+  "ci_timeout_min": 30,
+  "repos": {
+    "taplo-backend": {
+      "checks": ["npm test", "npm run build"],
+      "e2e": "npm run test:e2e",
+      "ci": ["checks"],
+      "tests": ["src/**/*.spec.ts", "test/**"],
+      "skills": ["software-engineering", "backend-engineering", "nestjs-engineering", "supabase-engineering"]
+    },
+    "taplo-desktop": {
+      "install": "npm ci --ignore-scripts",
+      "checks": ["npm run typecheck", "npm test", "npm run build"],
+      "ci": ["checks"],
+      "tests": ["electron/**/*.test.ts", "src/**/*.test.ts", "src/**/*.test.tsx", "src/test/**"],
+      "skills": ["software-engineering", "frontend-engineering", "react-engineering", "electron-engineering"]
+    },
+    "taplo-mobile": {
+      "checks": ["npm run typecheck", "npm run lint", "npm test"],
+      "ci": ["checks"],
+      "tests": ["src/**/*.test.ts", "src/**/*.test.tsx", "test/**"],
+      "skills": ["software-engineering", "frontend-engineering", "react-engineering"]
+    },
+    "taplo-extension": {
+      "checks": ["npm test", "npm run build"],
+      "ci": ["checks"],
+      "tests": ["src/**/*.test.ts"],
+      "skills": ["software-engineering", "frontend-engineering", "react-engineering"]
+    }
+  }
+}
