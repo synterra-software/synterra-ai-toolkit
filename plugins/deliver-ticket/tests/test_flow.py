@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 import helpers
-from dt import config, flow, jira as jira_module, proc, state
+from dt import config, flow, hooks, jira as jira_module, proc, state
 
 T = "TAPLO-1"
 DESKTOP, BACKEND = "taplo-desktop", "taplo-backend"
@@ -131,6 +131,9 @@ class FakeGit:
     def dirty(self, worktree):
         return bool(self.files[worktree])
 
+    def restore(self, worktree):
+        self.files[worktree] = {}
+
     def fingerprint(self, worktree):
         return dict(self.files[worktree], **{":head": self.heads[worktree]})
 
@@ -152,7 +155,7 @@ class FlowTestCase(helpers.HomeTestCase):
         os.environ["DELIVER_RUN"] = T
         self.jira, self.github, self.git = FakeJira(), FakeGithub(), FakeGit(self.home)
         self.github.git = self.git
-        self.commands, self.codes, self.notified, self.slept = [], {}, [], []
+        self.commands, self.codes, self.rewrites, self.notified, self.slept = [], {}, {}, [], []
         self.d = flow.Deps(
             jira=lambda project: self.jira, github=self.github, gitops=self.git, notify=self.notify,
             run=self.run_command, sleep=self.slept.append,
@@ -164,10 +167,14 @@ class FlowTestCase(helpers.HomeTestCase):
     def run_command(self, args, cwd=None, timeout=None, env=None):
         self.commands.append((Path(cwd).name, args[-1]))
         self.env = env
+        self.git.files[cwd].update(self.rewrites.get(args[-1], {}))
         return proc.Result(self.codes.get(args[-1], 0), "output of " + args[-1], "")
 
     def load(self):
         return state.load("taplo", T)
+
+    def person_types(self, prompt="Red"):
+        hooks.on_prompt({"session_id": self.load()["session"], "prompt": prompt})
 
     def refused(self, call, *args, **kwargs):
         with self.assertRaises(flow.Refused) as caught:
@@ -178,7 +185,7 @@ class FlowTestCase(helpers.HomeTestCase):
         repos = list(repos or (DESKTOP,))
         return dict({
             "type": "feature", "slug": "close-button", "repos": repos, "merge_order": repos,
-            "criteria": [{"id": "AC1", "text": "Given A, then B"}],
+            "criteria": [{"id": "AC1", "text": "Given A, then B", "repos": repos}],
         }, **extra)
 
     def role(self, role, repo=DESKTOP, files=None):
@@ -210,7 +217,7 @@ class FlowTestCase(helpers.HomeTestCase):
             self.role("test-author", repo, {"src/a.test.ts" if repo == DESKTOP else "src/a.spec.ts": "t"})
             flow.commit(self.d, T, repo, "test: add")
         record = {"criterion": "AC1", "kind": kind, "command": "npm test", "exit_code": 1, "reason": "no button"}
-        flow.evidence(self.d, T, [record])
+        flow.evidence(self.d, T, [dict(record, repo=repo) for repo in repos])
 
     def pass_code(self, repos, kind):
         for repo in repos:
@@ -331,6 +338,7 @@ class PlanTest(FlowTestCase):
             {"type": "main"}, {"slug": "Close Button"}, {"slug": "x; rm"}, {"repos": []}, {"repos": ["other"]},
             {"merge_order": []}, {"criteria": []}, {"criteria": [{"id": "AC1", "text": " "}]},
             {"criteria": [{"id": "AC1", "text": "a"}, {"id": "AC1", "text": "b"}]}, {"repos": None},
+            {"criteria": [{"id": "AC1", "text": "a", "repos": [BACKEND]}]}, {"criteria": [{"id": "AC1", "text": "a", "repos": []}]},
         ):
             self.refused(flow.plan, self.plan_file(**bad))
         self.assertEqual(self.load()["repos"], {})
@@ -376,6 +384,7 @@ class PlanTest(FlowTestCase):
 
     def test_changed_criterion_loses_its_proof(self):
         self.to("review")
+        self.jira.issues[T]["text"] = "Given A, then something different"
         self.plan(criteria=[{"id": "AC1", "text": "different"}])
         st = self.load()
         self.assertEqual((st["stage"], st["tests"], st["evidence"]), ("tests", {}, []))
@@ -394,6 +403,192 @@ class PlanTest(FlowTestCase):
     def test_repo_with_commits_cannot_be_dropped(self):
         self.to("verify", (DESKTOP, BACKEND))
         self.refused(flow.plan, self.plan_file(DESKTOP))
+
+
+AC1 = {"id": "AC1", "text": "Given A, then B"}
+AC2 = {"id": "AC2", "text": "Given C, then D"}
+
+
+class CriteriaTest(FlowTestCase):
+    """Criteria belong to people: the orchestrator may not drop or reword one to get a green result."""
+
+    def begin(self):
+        flow.start(self.d, T, "s1")
+        flow.plan(self.d, T, self.plan_file(criteria=[AC1, AC2]))
+        flow.advance(self.d, T, "tests")
+
+    def ids(self):
+        return [c["id"] for c in self.load()["criteria"]]
+
+    def test_not_dropped_or_reworded_without_a_person(self):
+        self.begin()
+        for criteria in ([AC1], [AC1, dict(AC2, text="easier")], [AC1, dict(AC2, id="AC3")]):
+            error = self.refused(flow.plan, self.plan_file(criteria=criteria))
+            self.assertIn("AC2", str(error))
+            self.assertIn("clarify", error.next)
+        self.assertEqual(self.ids(), ["AC1", "AC2"])
+
+    def test_one_more_is_fine_but_stays(self):
+        self.begin()
+        more = [AC1, AC2, {"id": "AC3", "text": "missed at first"}]
+        flow.plan(self.d, T, self.plan_file(criteria=more))
+        self.assertEqual(self.ids(), ["AC1", "AC2", "AC3"])
+        self.refused(flow.plan, self.plan_file(criteria=[AC1, AC2]))
+
+    def test_free_until_the_work_begins(self):
+        flow.start(self.d, T, "s1")
+        flow.plan(self.d, T, self.plan_file(criteria=[AC1, AC2]))
+        flow.plan(self.d, T, self.plan_file(criteria=[AC1]))
+        self.assertEqual(self.ids(), ["AC1"])
+
+    def test_changed_ticket_allows_one_change(self):
+        self.begin()
+        self.jira.issues[T]["text"] = "Given A, then B (C is not needed)"
+        flow.plan(self.d, T, self.plan_file(criteria=[AC1]))
+        self.assertEqual(self.ids(), ["AC1"])
+        self.refused(flow.plan, self.plan_file(criteria=[dict(AC1, text="easier")]))
+
+    def test_decision_of_a_person_allows_one_change(self):
+        self.begin()
+        flow.clarify(self.d, T, "question", "AC2 contradicts AC1. Is it needed?")
+        self.person_types("No")
+        flow.resolve(self.d, T, {"source": "terminal", "answer": "AC2 is not needed"})
+        flow.plan(self.d, T, self.plan_file(criteria=[AC1]))
+        self.refused(flow.plan, self.plan_file(criteria=[dict(AC1, text="easier")]))
+
+    def test_pull_request_shows_what_changed(self):
+        self.begin()
+        self.jira.issues[T]["text"] = "new"
+        flow.plan(self.d, T, self.plan_file(criteria=[dict(AC1, text="Given A, then X")]))
+        for step in ("tests", "code", "verify", "review"):
+            getattr(self, "pass_" + step)((DESKTOP,), "red")
+            flow.advance(self.d, T, state.STAGES[state.STAGES.index(step) + 1])
+        flow.publish(self.d, T, self.bodies())
+        body = [c for c in self.github.calls if c[0] == "body"][0][2]
+        self.assertIn("- AC1 (reworded), before: Given A, then B\n", body)
+        self.assertIn("- AC2 (removed), before: Given C, then D\n", body)
+
+    def test_pull_request_without_changes_does_not_mention_them(self):
+        self.to("draft_pr")
+        flow.publish(self.d, T, self.bodies())
+        self.assertNotIn("before:", [c for c in self.github.calls if c[0] == "body"][0][2])
+
+
+class RepositoriesTest(FlowTestCase):
+    """Two repositories: each criterion is tested and proven only where it is implemented."""
+
+    API = {"id": "AC1", "text": "The API returns B", "repos": [BACKEND]}
+    UI = {"id": "AC2", "text": "The window shows B", "repos": [DESKTOP]}
+    REPOS = (BACKEND, DESKTOP)
+
+    def two(self, *criteria):
+        return self.plan_file(*self.REPOS, criteria=list(criteria or (self.API, self.UI)))
+
+    def begin(self, *criteria):
+        flow.start(self.d, T, "s1")
+        flow.plan(self.d, T, self.two(*criteria))
+        flow.advance(self.d, T, "tests")
+
+    def record(self, criterion, repo, kind="red"):
+        return {"criterion": criterion, "repo": repo, "kind": kind, "command": "npm test", "exit_code": 1, "reason": "x"}
+
+    def verify(self, *records):
+        for repo in self.REPOS:
+            self.role("test-author", repo, {"src/a.test.ts" if repo == DESKTOP else "src/a.spec.ts": "t"})
+            flow.commit(self.d, T, repo, "test: add")
+        flow.evidence(self.d, T, list(records))
+        flow.advance(self.d, T, "code")
+        self.pass_code(self.REPOS, "red")
+        flow.advance(self.d, T, "verify")
+        for repo in self.REPOS:
+            self.role("verifier", repo)
+
+    def test_every_criterion_names_its_repositories(self):
+        flow.start(self.d, T, "s1")
+        for bad in ((AC1, self.UI), (self.API, dict(self.UI, repos=["taplo-mobile"])), (self.API,)):
+            self.assertIn("repos", str(self.refused(flow.plan, self.two(*bad))))
+
+    def test_role_gets_only_its_criteria(self):
+        self.begin()
+        for repo, criterion in ((BACKEND, self.API), (DESKTOP, self.UI)):
+            out = flow.role_begin(self.d, T, "test-author", repo)
+            self.assertEqual(out["criteria"], [{"id": criterion["id"], "text": criterion["text"]}])
+
+    def test_proof_is_needed_only_where_the_criterion_lives(self):
+        self.begin()
+        self.verify(self.record("AC1", BACKEND), self.record("AC2", DESKTOP))
+        flow.evidence(self.d, T, [self.proof(BACKEND)])
+        self.assertIn("AC2", str(self.refused(flow.advance, "review")))
+        flow.evidence(self.d, T, [self.proof(DESKTOP, criterion="AC2")])
+        self.assertEqual(flow.advance(self.d, T, "review")["stage"], "review")
+
+    def test_every_repository_of_a_criterion_needs_tests_and_proof(self):
+        self.begin(dict(self.API, repos=list(self.REPOS)), self.UI)
+        flow.evidence(self.d, T, [self.record("AC1", BACKEND), self.record("AC2", DESKTOP)])
+        self.assertIn(DESKTOP, str(self.refused(flow.advance, "code")))
+        self.verify(self.record("AC1", DESKTOP))
+        flow.evidence(self.d, T, [self.proof(DESKTOP), self.proof(DESKTOP, criterion="AC2")])
+        self.assertIn(BACKEND, str(self.refused(flow.advance, "review")))
+
+    def test_manual_in_one_repository_does_not_excuse_another(self):
+        self.begin(dict(self.API, repos=list(self.REPOS)), self.UI)
+        self.verify(self.record("AC1", BACKEND), self.record("AC1", DESKTOP, "manual"), self.record("AC2", DESKTOP))
+        flow.evidence(self.d, T, [self.proof(DESKTOP, criterion="AC2")])
+        error = str(self.refused(flow.advance, "review"))
+        self.assertIn(BACKEND, error)
+        self.assertNotIn(DESKTOP, error)
+
+    def test_entry_about_a_criterion_of_another_repository(self):
+        self.begin()
+        self.assertIn(DESKTOP, str(self.refused(flow.evidence, [self.record("AC1", DESKTOP)])))
+        self.verify(self.record("AC1", BACKEND), self.record("AC2", DESKTOP))
+        self.refused(flow.evidence, [self.proof(DESKTOP)])
+
+    def test_only_repository_may_be_left_out_of_an_entry(self):
+        self.begin()
+        record = self.record("AC1", BACKEND)
+        del record["repo"]
+        flow.evidence(self.d, T, [record])
+        self.assertEqual(list(self.load()["tests"]["AC1"]), [BACKEND])
+
+    def test_criterion_leaves_a_repository_that_cannot_prove_it(self):
+        both = dict(self.UI, repos=list(self.REPOS))
+        self.begin(self.API, both)
+        self.verify(self.record("AC1", BACKEND), self.record("AC2", BACKEND), self.record("AC2", DESKTOP))
+        unverified = self.proof(BACKEND, criterion="AC2", result="UNVERIFIED")
+        flow.evidence(self.d, T, [self.proof(BACKEND), unverified, self.proof(DESKTOP, criterion="AC2")])
+        self.refused(flow.advance, "review")
+        flow.plan(self.d, T, self.two(self.API, self.UI))
+        flow.advance(self.d, T, "review")
+
+    def test_criterion_does_not_leave_a_repository_where_it_failed(self):
+        both = dict(self.UI, repos=list(self.REPOS))
+        self.begin(self.API, both)
+        self.verify(self.record("AC1", BACKEND), self.record("AC2", BACKEND), self.record("AC2", DESKTOP))
+        flow.evidence(self.d, T, [self.proof(BACKEND, criterion="AC2", result="FAIL")])
+        self.assertIn("AC2", str(self.refused(flow.plan, self.two(self.API, self.UI))))
+
+    def test_one_more_repository_needs_tests(self):
+        self.begin()
+        self.verify(self.record("AC1", BACKEND), self.record("AC2", DESKTOP))
+        flow.plan(self.d, T, self.two(dict(self.API, repos=list(self.REPOS)), self.UI))
+        self.assertEqual(self.load()["stage"], "tests")
+
+    def test_person_confirms_only_the_manual_part(self):
+        self.begin(dict(self.API, repos=list(self.REPOS)), self.UI)
+        self.verify(self.record("AC1", BACKEND), self.record("AC1", DESKTOP, "manual"), self.record("AC2", DESKTOP))
+        flow.evidence(self.d, T, [self.proof(BACKEND), self.proof(DESKTOP, criterion="AC2")])
+        flow.advance(self.d, T, "review")
+        self.pass_review(self.REPOS, "red")
+        flow.advance(self.d, T, "draft_pr")
+        self.pass_draft_pr(self.REPOS, "red")
+        flow.advance(self.d, T, "ci")
+        flow.clarify(self.d, T, "manual_check", "Please look")
+        self.person_types("ok")
+        flow.resolve(self.d, T, {"source": "terminal", "answer": "ok", "confirmed": ["AC1"]})
+        proofs = {e["repo"]: e.get("by") for e in self.load()["evidence"] if e["criterion"] == "AC1"}
+        self.assertEqual(proofs, {BACKEND: None, DESKTOP: "human"})
+        flow.ready(self.d, T)
 
 
 class RoleTest(FlowTestCase):
@@ -448,6 +643,38 @@ class RoleTest(FlowTestCase):
     def test_role_end_without_begin(self):
         self.to("code")
         self.refused(flow.role_end, "implementer", DESKTOP)
+
+    def test_role_begins_only_without_foreign_changes(self):
+        self.to("code")
+        files = self.git.files[self.load()["repos"][DESKTOP]["worktree"]]
+        files["src/a.test.ts"] = "weaker"
+        error = self.refused(flow.role_begin, "implementer", DESKTOP)
+        self.assertIn("src/a.test.ts", str(error))
+        self.assertIn("git checkout", error.next)
+        files.clear()
+        flow.role_begin(self.d, T, "implementer", DESKTOP)
+
+    def test_next_role_waits_for_the_commit(self):
+        self.to("tests")
+        self.role("test-author", files={"src/a.test.ts": "t"})
+        flow.evidence(self.d, T, [{"criterion": "AC1", "kind": "red", "command": "npm test", "exit_code": 1, "reason": "x"}])
+        flow.advance(self.d, T, "code")
+        self.refused(flow.role_begin, "implementer", DESKTOP)
+        flow.commit(self.d, T, DESKTOP, "test: add")
+        flow.role_begin(self.d, T, "implementer", DESKTOP)
+
+    def test_files_rewritten_by_the_first_checks_are_restored(self):
+        self.rewrites["npm run build"] = {"src/generated.ts": "new"}
+        self.to("tests")
+        self.assertFalse(self.git.dirty(self.load()["repos"][DESKTOP]["worktree"]))
+        flow.role_begin(self.d, T, "test-author", DESKTOP)
+
+    def test_files_rewritten_by_a_failing_first_check_are_restored_too(self):
+        self.rewrites["npm run build"] = {"src/generated.ts": "new"}
+        self.codes["npm run build"] = 1
+        flow.start(self.d, T, "s1")
+        self.refused(flow.plan, self.plan_file())
+        self.assertFalse(self.git.dirty(self.load()["repos"][DESKTOP]["worktree"]))
 
     def test_advance_waits_for_the_role(self):
         self.to("code")
@@ -561,6 +788,17 @@ class AdvanceTest(FlowTestCase):
         self.to("ci", kind="manual")
         self.assertIn("AC1", str(self.refused(flow.ready)))
 
+    def test_verifier_cannot_confirm_a_manual_criterion(self):
+        self.to("verify", kind="manual")
+        self.role("verifier")
+        flow.evidence(self.d, T, [self.proof()])
+        for step in ("review", "draft_pr", "ci"):
+            flow.advance(self.d, T, step)
+            if step != "ci":
+                getattr(self, "pass_" + step)((DESKTOP,), "manual")
+        self.assertIn("AC1", str(self.refused(flow.ready)))
+        self.assertTrue(self.github.prs[DESKTOP]["draft"])
+
     def test_failed_manual_criterion_does_not_pass(self):
         self.to("verify", kind="manual")
         self.role("verifier")
@@ -654,6 +892,15 @@ class FixTest(FlowTestCase):
         self.assertEqual(self.load()["stage"], "blocked")
         flow.allow_more_fixes(self.d, T)
         self.assertEqual(self.load()["fix_allowance"], 6)
+        self.assertEqual(flow.start(self.d, T, "s2")["stage"], "code")
+
+    def test_allowance_works_after_cancelling(self):
+        self.to("verify")
+        for _ in range(4):
+            flow.fix(self.d, T, "code", "x")
+        flow.cancel(self.d, T)
+        self.assertIn("--allow-more-fixes", str(self.refused(flow.start, "s2")))
+        flow.allow_more_fixes(self.d, T)
         self.assertEqual(flow.start(self.d, T, "s2")["stage"], "code")
 
     def test_allowance_only_for_the_limit(self):
@@ -911,14 +1158,37 @@ class ClarifyTest(FlowTestCase):
     def test_answer_in_terminal(self):
         self.to("tests")
         self.ask()
+        self.person_types()
         self.refused(flow.resolve, {"source": "terminal", "answer": " "})
         self.refused(flow.resolve, {"source": "dream", "answer": "Red"})
         flow.resolve(self.d, T, {"source": "terminal", "answer": "Red"})
         self.assertEqual(self.load()["stage"], "tests")
 
+    def test_model_cannot_answer_for_the_person(self):
+        flow.start(self.d, T, "s1")
+        self.person_types("a message before the question")
+        flow.plan(self.d, T, self.plan_file())
+        self.ask()
+        answer = {"source": "terminal", "answer": "Red"}
+        self.assertIn("термінал", str(self.refused(flow.resolve, answer)))
+        for automatic in ("<task-notification>done</task-notification>", "/deliver-ticket TAPLO-1", "", "<agent-message from=x>"):
+            self.person_types(automatic)
+            self.refused(flow.resolve, answer)
+        self.person_types("<pasted_content id=1>\nRed")
+        flow.resolve(self.d, T, answer)
+
+    def test_every_question_needs_its_own_answer(self):
+        self.to("tests")
+        self.ask()
+        self.person_types()
+        flow.resolve(self.d, T, {"source": "terminal", "answer": "Red"})
+        self.ask(text="Which size?")
+        self.refused(flow.resolve, {"source": "terminal", "answer": "Big"})
+
     def test_same_question_again_is_a_new_comment(self):
         self.to("tests")
         self.ask()
+        self.person_types()
         flow.resolve(self.d, T, {"source": "terminal", "answer": "Red"})
         self.ask()
         self.assertEqual(len([c for c in self.jira.calls if c[0] == "comment"]), 2)
@@ -930,6 +1200,7 @@ class ClarifyTest(FlowTestCase):
     def test_draft_criteria_at_start(self):
         flow.start(self.d, T, "s1")
         self.ask("criteria", "AC1: ...")
+        self.person_types("yes")
         flow.resolve(self.d, T, {"source": "terminal", "answer": "yes"})
         self.assertEqual(self.load()["stage"], "start")
 
@@ -937,6 +1208,7 @@ class ClarifyTest(FlowTestCase):
         self.to("ci", kind="manual")
         self.ask("manual_check", "Please compare with the design")
         self.assertTrue(self.github.prs[DESKTOP]["draft"])
+        self.person_types("ok")
         self.refused(flow.resolve, {"source": "terminal", "answer": "ok", "confirmed": ["AC9"]})
         flow.resolve(self.d, T, {"source": "terminal", "answer": "ok", "confirmed": ["AC1"]})
         self.assertEqual(self.load()["evidence"][0]["by"], "human")
@@ -946,11 +1218,13 @@ class ClarifyTest(FlowTestCase):
     def test_confirmation_counts_only_for_manual_criteria(self):
         self.to("ci")
         self.ask("manual_check", "Please check")
+        self.person_types("ok")
         self.refused(flow.resolve, {"source": "terminal", "answer": "ok", "confirmed": ["AC1"]})
 
     def test_rejected_manual_check_is_not_proof(self):
         self.to("ci", kind="manual")
         self.ask("manual_check", "Please compare")
+        self.person_types("wrong colour")
         flow.resolve(self.d, T, {"source": "terminal", "answer": "wrong colour", "confirmed": []})
         self.refused(flow.ready)
         flow.fix(self.d, T, "code", "wrong colour")

@@ -1,6 +1,13 @@
 {
   "description": "Keeps a deliver-ticket run going and inside its limits; does nothing in other sessions",
   "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {"type": "command", "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/dt.py\" hook prompt", "timeout": 60}
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

@@ -1,19 +1,32 @@
 """The only way to "ready": every criterion is proven for exactly the commits in the pull requests."""
-from typing import Dict, List
+from typing import Dict, List, Tuple
+
+
+def is_manual(st: dict, criterion: str, repo: str) -> bool:
+    return (st["tests"].get(criterion, {}).get(repo) or {}).get("kind") == "manual"
+
+
+def missing(st: dict) -> List[Tuple[str, str]]:
+    """Criteria and their repositories without a valid proof for the current commit."""
+    found = []
+    for criterion in st["criteria"]:
+        for repo in criterion["repos"]:
+            pair = (criterion["id"], repo)
+            head = (st["repos"].get(repo) or {}).get("head_sha")
+            by_person = is_manual(st, *pair)
+            proofs = [e for e in st["evidence"] if (e["criterion"], e["repo"]) == pair]
+            valid = [
+                e["result"] == "PASS" and e["sha"] == head and (e.get("by") == "human" or not by_person) for e in proofs
+            ]
+            if not proofs or not all(valid):
+                found.append(pair)
+    return found
 
 
 def unproven(st: dict) -> List[str]:
-    """Criteria without a valid proof for the current commits."""
-    missing = []
-    for criterion in st["criteria"]:
-        proofs = [e for e in st["evidence"] if e["criterion"] == criterion["id"]]
-        valid = [
-            e["result"] == "PASS" and e["sha"] == (st["repos"].get(e["repo"]) or {}).get("head_sha")
-            for e in proofs
-        ]
-        if not proofs or not all(valid):
-            missing.append(criterion["id"])
-    return missing
+    """Criteria that are not fully proven for the current commits."""
+    names = [name for name, _ in missing(st)]
+    return [c["id"] for c in st["criteria"] if c["id"] in names]
 
 
 def open_findings(st: dict) -> List[str]:

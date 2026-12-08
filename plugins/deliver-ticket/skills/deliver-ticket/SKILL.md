@@ -50,9 +50,10 @@ Then follow the stage it prints; after an interruption it is the stage where the
 Every time you need a role in a repository:
 
 1. `dt.py role-begin $ARGUMENTS --role <role> --repo <repo>`.
-2. Start the subagent `deliver-ticket:<role>`. Give it everything from the output (worktree, commits,
-   skills, test file patterns, checks), the ticket key and title, all criteria word for word, and the
-   decisions people made. Add what went wrong if this is a fix. Wait until it finishes.
+2. Start the subagent `deliver-ticket:<role>`. Give it the ticket key and title and everything from the
+   output, word for word: worktree, commits, skills, test file patterns, checks, decisions people made and
+   the criteria. The output lists only the criteria of this repository; do not add others. Add what went
+   wrong if this is a fix. Wait until it finishes.
 3. `dt.py role-end $ARGUMENTS --role <role> --repo <repo>`. If it names files the role may not change,
    restore exactly those files with `git checkout -- <file>` (or remove a new one) and repeat.
 4. After test-author and implementer: `dt.py commit $ARGUMENTS --repo <repo> --message "<type>: <message>"`.
@@ -66,18 +67,24 @@ Read the ticket, its parent, its comments, the `taplo-specs` clone and the code 
 
 - **Criteria.** Take them as written, one id (`AC1`, `AC2`, …) per criterion. A subtask without a
   description takes its parent's criteria, limited to its own repository. Checks that testers do after
-  review are not criteria.
+  review and crossed-out text (`~~…~~`) are not criteria. After this step you cannot drop or reword a
+  criterion until the ticket changes or a person decides so.
 - **No criteria** → draft them (Given/When/Then, English) and
   `dt.py clarify $ARGUMENTS --kind criteria --file <file>`.
 - **Unclear or contradictory requirement** → `dt.py clarify $ARGUMENTS --kind question --file <file>`.
 - **Repositories.** Only those that must change. Choose the merge order for this ticket: usually the
   backend first, but a client first when the backend change would break the released client.
+- **Where each criterion is implemented.** Its `repos` are tested and proven separately, so name only those
+  that do a part of it: what a user sees belongs to the client, what the API returns to the backend. Every
+  repository needs at least one criterion.
 
 Write `plan.json` in `folder`:
 
 ```json
-{"type": "feature", "slug": "close-button", "repos": ["taplo-desktop"], "merge_order": ["taplo-desktop"],
- "criteria": [{"id": "AC1", "text": "Given …, when …, then …"}]}
+{"type": "feature", "slug": "close-button",
+ "repos": ["taplo-backend", "taplo-desktop"], "merge_order": ["taplo-backend", "taplo-desktop"],
+ "criteria": [{"id": "AC1", "text": "Given …, when …, then …", "repos": ["taplo-backend", "taplo-desktop"]},
+              {"id": "AC2", "text": "Given …, when …, then …", "repos": ["taplo-desktop"]}]}
 ```
 
 `type` is `feature`, `bugfix`, `hotfix` or `chore`. Then `dt.py plan $ARGUMENTS --file <plan.json>` and
@@ -104,8 +111,9 @@ has to start.
 
 ## verify
 
-Run `deliver-ticket:verifier` in each repository, then `dt.py evidence` with all verdicts together. Every
-criterion `PASS` (or `manual`) → `dt.py advance $ARGUMENTS --to review`.
+Run `deliver-ticket:verifier` in each repository, then `dt.py evidence` with its verdicts. Every criterion
+`PASS` (or `manual`) → `dt.py advance $ARGUMENTS --to review`. If a verdict is `UNVERIFIED` because the
+criterion is implemented elsewhere, correct its `repos` with `dt.py plan`.
 
 ## review
 
@@ -140,6 +148,7 @@ When it fails, read `gh run view <id> --log-failed` and use the table below.
 | A defect no test shows | `dt.py fix` to `tests`, then go on to `code` |
 | The implementer objects to a test | Decide by the criterion. If the objection is right, `dt.py fix` to `tests` |
 | The requirement is unclear | `dt.py clarify` |
+| A criterion looks wrong or impossible | `dt.py clarify`. Never drop it or make it easier yourself |
 | The ticket text changed | Read it again, `dt.py plan` with the new criteria |
 | CI failed because of GitHub or the network | `dt.py ci $ARGUMENTS --retry-infra` |
 | Access, network, a missing service, somebody else's commits | `dt.py block $ARGUMENTS --reason "…"` with the exact step for the person |
@@ -158,7 +167,8 @@ expected failure of new tests is not a fix. If the limit stops the ticket, only 
 {"source": "jira", "comment_ids": ["10234"], "answer": "What the person decided", "confirmed": ["AC3"]}
 ```
 
-`source` is `jira` or `terminal` (then without `comment_ids`). `confirmed` only lists `manual` criteria the
+`source` is `jira` or `terminal` (then without `comment_ids`, and only after the person typed a message here
+since the question was asked). `confirmed` only lists `manual` criteria the
 person really confirmed after `manual_check`. Never write an answer nobody gave. If the answer is not
 clear, say so and wait. If the person asks to stop the ticket, `dt.py cancel $ARGUMENTS`.
 

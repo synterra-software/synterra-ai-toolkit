@@ -4,7 +4,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
 from dt import config, gate, roles, secrets, state
@@ -212,6 +212,33 @@ def _check_plan(project: dict, data: Any) -> None:
     need(all(isinstance(c, dict) and _text(c.get("id")) and _text(c.get("text")) for c in criteria),
          "кожен критерій має id і text")
     need(len({c["id"] for c in criteria}) == len(criteria), "id критеріїв не повторюються")
+    where = [c.get("repos", repos if len(repos) == 1 else None) for c in criteria]
+    need(all(isinstance(names, list) and names and all(n in repos for n in names) for names in where),
+         "кожен критерій має repos: репозиторії з плану, де його реалізують")
+    need(all(any(r in names for names in where) for r in repos), "у repos критеріїв має бути кожен репозиторій плану")
+
+
+def _keep_criteria(st: dict, new: Dict[str, dict], requirements: dict) -> None:
+    """Once the work has begun, criteria follow the ticket and people, not the wish for a green result."""
+    if st["stage"] == "start":
+        return
+    gone = [c for c in st["criteria"] if c["id"] not in new or new[c["id"]]["text"] != c["text"]]
+    if gone and all(requirements[key] == st["requirements"][key] for key in ("hash", "decisions")):
+        raise Refused(
+            "Критерії змінює лише людина, а тікет не змінився: " + ", ".join(c["id"] for c in gone),
+            "лиши ці критерії без змін; якщо критерій неможливий або неясний — clarify --kind question",
+        )
+    failed = {(e["criterion"], e["repo"]) for e in st["evidence"] if e["result"] == "FAIL"}
+    for criterion in st["criteria"]:
+        for repo in criterion["repos"]:
+            kept = criterion in gone or repo in new[criterion["id"]]["repos"]
+            if not kept and (criterion["id"], repo) in failed:
+                raise Refused("{} не виконано в {}, прибрати репозиторій не можна".format(criterion["id"], repo), "fix")
+    st["old_criteria"] += [{"id": c["id"], "text": c["text"], "removed": c["id"] not in new} for c in gone]
+
+
+def _places(criteria: Iterable[dict]) -> Set[Tuple[str, str, str]]:
+    return {(c["id"], c["text"], repo) for c in criteria for repo in c["repos"]}
 
 
 def plan(d: Deps, ticket: str, data: dict) -> dict:
@@ -225,18 +252,24 @@ def plan(d: Deps, ticket: str, data: dict) -> dict:
 
     jira = d.jira(project)
     issue = jira.issue(ticket)
-    old = {c["id"]: c["text"] for c in st["criteria"]}
-    new = {c["id"]: c["text"].strip() for c in data["criteria"]}
-    kept = {key for key in new if old.get(key) == new[key]}
-    added = [name for name in data["repos"] if name not in st["repos"]]
-    st["criteria"] = [{"id": key, "text": text} for key, text in new.items()]
-    st["tests"] = {key: value for key, value in st["tests"].items() if key in kept}
-    st["evidence"] = [e for e in st["evidence"] if e["criterion"] in kept and e["repo"] in data["repos"]]
+    requirements = dict(_requirements(issue, _parent(jira, issue)), decisions=len(st["decisions"]))
+    new = {
+        c["id"]: {"id": c["id"], "text": c["text"].strip(), "repos": list(c.get("repos", data["repos"]))}
+        for c in data["criteria"]
+    }
+    _keep_criteria(st, new, requirements)
+    before, after = _places(st["criteria"]), _places(new.values())
+    valid = {(key, repo) for key, _, repo in before & after}
+    texts_changed = {place[:2] for place in before} != {place[:2] for place in after}
+    st["criteria"] = list(new.values())
+    tests = {key: {r: record for r, record in records.items() if (key, r) in valid} for key, records in st["tests"].items()}
+    st["tests"] = {key: records for key, records in tests.items() if records}
+    st["evidence"] = [e for e in st["evidence"] if (e["criterion"], e["repo"]) in valid]
     st["merge_order"] = list(data["merge_order"])
-    st["requirements"] = _requirements(issue, _parent(jira, issue))
+    st["requirements"] = requirements
     branches = [repo["branch"] for repo in st["repos"].values()]
     branch = branches[0] if branches else "{}/{}-{}".format(data["type"], ticket, data["slug"])
-    if (old != new or added) and state.STAGES.index(st["stage"]) > state.STAGES.index("tests"):
+    if (texts_changed or after - before) and state.STAGES.index(st["stage"]) > state.STAGES.index("tests"):
         state.back(st, "tests")
 
     for name in data["repos"]:
@@ -260,15 +293,19 @@ def _baseline(d: Deps, project: dict, st: dict, name: str) -> None:
     """Installs dependencies and proves that the checks pass before anything is changed."""
     repo, settings = st["repos"][name], project["repos"][name]
     commands = [settings.get("install", "npm ci")]
-    untouched = repo["head_sha"] == repo["base_sha"]
-    if untouched:
+    if repo["head_sha"] == repo["base_sha"]:
         commands += settings["checks"]
+    clean = not d.gitops.dirty(repo["worktree"])
     for command in commands:
         code, tail = _execute(d, project, st, name, command)
         if code:
-            reason = "{}: команда «{}» не проходить на {} ще до змін".format(name, command, project["base"])
-            _block(d, st, "baseline", reason)
-            raise Refused(reason + "\n" + tail, NEXT["blocked"])
+            break
+    if clean:
+        d.gitops.restore(repo["worktree"])  # what the commands rewrote belongs to no role
+    if code:
+        reason = "{}: команда «{}» не проходить на {} ще до змін".format(name, command, project["base"])
+        _block(d, st, "baseline", reason)
+        raise Refused(reason + "\n" + tail, NEXT["blocked"])
     repo["baseline"] = True
     state.save(st)
 
@@ -284,13 +321,22 @@ def role_begin(d: Deps, ticket: str, role: str, repo: str) -> dict:
     if opened and opened["name"] != role:
         raise Refused("Спершу заверши роль " + opened["name"], "role-end")
     if not opened:
-        box["role"] = {"name": role, "before": d.gitops.fingerprint(box["worktree"])}
+        before = d.gitops.fingerprint(box["worktree"])
+        extra = sorted(path for path in before if path != ":head")
+        if extra:
+            raise Refused(
+                "У {} є незакомічені зміни: {}".format(repo, ", ".join(extra)),
+                "commit, якщо це робота завершеної ролі; інакше поверни файли: git checkout -- <файл>, а новий видали",
+            )
+        box["role"] = {"name": role, "before": before}
         state.save(st)
     settings = project["repos"][repo]
     return {
         "role": role, "repo": repo, "worktree": box["worktree"], "base_sha": box["base_sha"], "head_sha": box["head_sha"],
         "skills": ["synterra-dev:" + skill for skill in settings["skills"]],
         "test_files": settings["tests"], "checks": settings["checks"],
+        "criteria": [{"id": c["id"], "text": c["text"]} for c in st["criteria"] if repo in c["repos"]],
+        "decisions": st["decisions"],
     }
 
 
@@ -419,12 +465,13 @@ def _test_record(st: dict, item: dict) -> None:
             "{}: red потребує command, ненульовий exit_code і reason; already_passing — command і exit_code 0; "
             "manual — reason".format(item["criterion"])
         )
-    st["tests"][item["criterion"]] = {k: item.get(k) for k in ("kind", "command", "exit_code", "reason")}
+    records = st["tests"].setdefault(item["criterion"], {})
+    records[item["repo"]] = {k: item.get(k) for k in ("kind", "command", "exit_code", "reason")}
 
 
 def _proof(st: dict, item: dict) -> dict:
     name = item["criterion"]
-    box = _repo(st, item.get("repo", ""))
+    box = _repo(st, item["repo"])
     if (box["role"] or {}).get("name") != "verifier" or "done" not in box["role"]:
         raise Refused("{}: у {} ще не працював verifier".format(name, item["repo"]), "role-begin --role verifier")
     if item.get("result") not in ("PASS", "FAIL", "UNVERIFIED"):
@@ -441,17 +488,26 @@ def evidence(d: Deps, ticket: str, items: list) -> dict:
     _, st = _working(ticket, "tests", "verify")
     if not isinstance(items, list) or not all(isinstance(i, dict) for i in items):
         raise Refused("Потрібен список JSON")
-    known = {c["id"] for c in st["criteria"]}
+    known = {c["id"]: c["repos"] for c in st["criteria"]}
+    entries = []
     for item in items:
-        if item.get("criterion") not in known:
+        places = known.get(item.get("criterion"))
+        if not places:
             raise Refused("Немає такого критерію: {}".format(item.get("criterion")))
+        entry = dict(item, repo=item.get("repo") or (places[0] if len(places) == 1 else ""))
+        if entry["repo"] not in places:
+            raise Refused(
+                "{} реалізують у {}, а не в «{}»".format(entry["criterion"], ", ".join(places), entry["repo"]),
+                "дай ролі лише критерії з role-begin; якщо бракує репозиторію — додай його критерію через plan",
+            )
+        entries.append(entry)
     if st["stage"] == "tests":
-        for item in items:
-            _test_record(st, item)
+        for entry in entries:
+            _test_record(st, entry)
     else:
-        proofs = [_proof(st, item) for item in items]
-        replaced = {p["criterion"] for p in proofs}
-        st["evidence"] = [e for e in st["evidence"] if e["criterion"] not in replaced] + proofs
+        proofs = [_proof(st, entry) for entry in entries]
+        replaced = {(p["criterion"], p["repo"]) for p in proofs}
+        st["evidence"] = [e for e in st["evidence"] if (e["criterion"], e["repo"]) not in replaced] + proofs
     state.save(st)
     return {"unproven": gate.unproven(st), "tests": sorted(st["tests"])}
 
@@ -487,7 +543,10 @@ def _not_done(d: Deps, project: dict, st: dict) -> List[str]:
         if not st["criteria"] or not repos or not all(box["baseline"] for box in repos.values()):
             found.append("план не виконано")
     elif stage == "tests":
-        found += ["{}: немає запису test-author".format(c["id"]) for c in st["criteria"] if c["id"] not in st["tests"]]
+        found += [
+            "{} ({}): немає запису test-author".format(c["id"], repo)
+            for c in st["criteria"] for repo in c["repos"] if repo not in st["tests"].get(c["id"], {})
+        ]
     elif stage == "code":
         for name, box in repos.items():
             if d.gitops.dirty(box["worktree"]) or d.gitops.head(box["worktree"]) != box["head_sha"]:
@@ -496,11 +555,10 @@ def _not_done(d: Deps, project: dict, st: dict) -> List[str]:
             if bad:
                 found.append("{}: не пройшло для цього коміту: {}".format(name, ", ".join(bad)))
     elif stage == "verify":
-        failed = {e["criterion"] for e in st["evidence"] if e["result"] == "FAIL"}
-        for criterion in gate.unproven(st):
-            manual = (st["tests"].get(criterion) or {}).get("kind") == "manual"
-            if criterion in failed or not manual:
-                found.append(criterion + ": немає PASS для поточного коміту")
+        failed = {(e["criterion"], e["repo"]) for e in st["evidence"] if e["result"] == "FAIL"}
+        for pair in gate.missing(st):
+            if pair in failed or not gate.is_manual(st, *pair):
+                found.append("{} ({}): немає PASS для поточного коміту".format(*pair))
     elif stage == "review":
         found += ["{}: критичне зауваження".format(f) for f in gate.open_findings(st)]
         found += [name + ": немає рев'ю поточного коміту" for name, box in repos.items() if box["reviewed"] != box["head_sha"]]
@@ -542,7 +600,7 @@ def fix(d: Deps, ticket: str, to: str, reason: str) -> dict:
 def allow_more_fixes(d: Deps, ticket: str) -> dict:
     """Only a person runs it, from the launcher; a hook keeps Claude away from it."""
     project, st = _load(ticket)
-    if st["stage"] != "blocked" or (st["blocked"] or {}).get("kind") != "fix_limit":
+    if (st["blocked"] or {}).get("kind") != "fix_limit":
         raise Refused("Ліміт виправлень не вичерпано")
     st["fix_allowance"] += project["fix_limit"]
     state.resume(st, st["session"])
@@ -586,6 +644,11 @@ def _body(st: dict, own: str, name: str) -> str:
         result = "✅ Verified" if proofs else "👀 Needs a manual check"
         rows.append("| {} | {} | {} | {} |".format(criterion["id"], _cell(criterion["text"]), result, "<br>".join(proofs)))
     parts = [own.strip(), "## Acceptance criteria\n\n" + "\n".join(rows)]
+    if st["old_criteria"]:
+        parts.append("## Criteria changed during the work\n\n" + "\n".join(
+            "- {} ({}), before: {}".format(c["id"], "removed" if c["removed"] else "reworded", _cell(c["text"]))
+            for c in st["old_criteria"]
+        ))
     if len(st["repos"]) > 1:
         related = ["- {}: {}".format(r, st["repos"][r]["pr"]["url"]) for r in st["merge_order"] if r != name and st["repos"][r]["pr"]]
         parts.append("## Related pull requests\n\n{}\n\nMerge order: {}".format("\n".join(related), " → ".join(st["merge_order"])))
@@ -763,18 +826,22 @@ def resolve(d: Deps, ticket: str, data: dict) -> dict:
     if not isinstance(data, dict) or not _text(data.get("answer")) or data.get("source") not in ("jira", "terminal"):
         raise Refused("Потрібні answer і source: jira або terminal")
     ids = data.get("comment_ids") or []
+    if data["source"] == "terminal" and not asked.get("heard"):
+        raise Refused("Після питання людина ще нічого не написала в термінал", NEXT["needs_clarification"])
     if data["source"] == "jira":
         real = {r["id"] for r in d.jira(project).replies(ticket, asked["comment_id"])}
         if not ids or not set(ids) <= real:
             raise Refused("Такої відповіді в Jira немає", "answers")
-    confirmed = data.get("confirmed") or []
-    for name in confirmed:
-        if asked["kind"] != "manual_check" or (st["tests"].get(name) or {}).get("kind") != "manual":
+    confirmed = []  # type: List[Tuple[str, str]]
+    for name in data.get("confirmed") or []:
+        places = [repo for repo in st["tests"].get(name, {}) if gate.is_manual(st, name, repo)]
+        if asked["kind"] != "manual_check" or not places:
             raise Refused("{}: людина підтверджує лише критерії manual після manual_check".format(name))
-    st["evidence"] = [e for e in st["evidence"] if e["criterion"] not in confirmed] + [
+        confirmed += [(name, repo) for repo in places]
+    st["evidence"] = [e for e in st["evidence"] if (e["criterion"], e["repo"]) not in confirmed] + [
         {"criterion": name, "repo": repo, "result": "PASS", "by": "human", "check": "manual check",
-         "outcome": data["answer"].strip(), "sha": box["head_sha"], "limitation": ""}
-        for name in confirmed for repo, box in st["repos"].items()
+         "outcome": data["answer"].strip(), "sha": st["repos"][repo]["head_sha"], "limitation": ""}
+        for name, repo in confirmed
     ]
     st["decisions"].append({
         "kind": asked["kind"], "question": asked["text"], "answer": data["answer"].strip(),

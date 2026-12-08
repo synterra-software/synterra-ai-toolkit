@@ -1,8 +1,9 @@
+import json
 import re
 import unittest
 
 import helpers
-from dt import roles
+from dt import config, flow, roles
 
 AGENTS = helpers.PLUGIN / "agents"
 SKILL = helpers.PLUGIN / "skills" / "deliver-ticket" / "SKILL.md"
@@ -42,6 +43,18 @@ class PromptsTest(unittest.TestCase):
     def test_skill_explains_every_command_the_orchestrator_needs(self):
         used = set(COMMAND.findall(SKILL.read_text(encoding="utf-8")))
         self.assertEqual(cli_commands() - used, {"allow-more-fixes"})
+
+    def test_answers_say_which_repository_they_are_about(self):
+        for role in ("test-author", "verifier"):
+            text = (AGENTS / (role + ".md")).read_text(encoding="utf-8")
+            example = json.loads(re.search(r"```json\n(.*?)\n```", text, re.DOTALL).group(1))
+            self.assertIn("repo", example[0], role)
+
+    def test_example_plan_is_valid(self):
+        text = SKILL.read_text(encoding="utf-8")
+        example = json.loads(re.search(r"```json\n(\{\"type\".*?)\n```", text, re.DOTALL).group(1))
+        flow._check_plan(config.load_project("taplo"), example)
+        self.assertGreater(len(example["repos"]), 1)
 
     def test_skill_names_every_role(self):
         text = SKILL.read_text(encoding="utf-8")

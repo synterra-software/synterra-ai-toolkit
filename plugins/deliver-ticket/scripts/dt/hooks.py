@@ -42,6 +42,14 @@ DENIED = [
     (re.compile(PROGRAM + r"claude(?=\s|$)"), "інший запуск Claude може коштувати грошей"),
     (re.compile(PROGRAM + r"deliver(?=\s|$)"), "deliver запускає лише людина"),
     (re.compile(PROGRAM + r"security(?=\s|$)"), "Keychain читають лише скрипти плагіна"),
+    (
+        re.compile(PROGRAM + r"(?:eas(?:-cli(?:@\S+)?)?|vercel|netlify|flyctl|fly|railway|heroku|gcloud|aws|kubectl)(?=\s|$)"),
+        "викладає на сервери лише людина",
+    ),
+    (
+        re.compile(PROGRAM + r"(?:supabase\s+(?:db\s+push|functions\s+deploy|link|secrets|config\s+push)|npm\s+publish|docker\s+push)\b"),
+        "викладає на сервери лише людина",
+    ),
     (re.compile(r"\.env\.prod"), "файли продакшну чіпати не можна"),
     (re.compile(r"state\.json"), "стан змінює лише dt.py; прочитати його — dt.py status"),
     (re.compile(r"allow-more-fixes"), "дозволити нові виправлення може лише людина"),
@@ -142,7 +150,9 @@ def _judge(payload: dict, st: dict) -> Optional[str]:
     if tool in ("Edit", "Write", "NotebookEdit"):
         raw = given.get("file_path") or given["notebook_path"]
         return _write(os.path.join(payload.get("cwd") or os.sep, raw), role, st, project)
-    if tool in ("AskUserQuestion", "EnterPlanMode"):
+    if tool == "AskUserQuestion":
+        return "питання про продукт — dt.py clarify; людина відповідає в Jira або звичайним повідомленням у терміналі"
+    if tool == "EnterPlanMode":
         return None if st["stage"] in state.TERMINAL else "робота йде без людини; питання про продукт — dt.py clarify"
     if tool.startswith("mcp__"):
         return "зовнішні дії лише через dt.py" if MCP_WRITES.search(tool.split("__")[-1]) else None
@@ -177,6 +187,25 @@ def _waits(tasks: List[dict]) -> bool:
         if "dt.py" in command or not SERVER.search(command):
             return True
     return False
+
+
+def on_prompt(payload: dict) -> None:
+    """Remembers that a person really wrote something after the question."""
+    prompt = (payload.get("prompt") or "").strip()
+    automatic = prompt.startswith(("<", "/", "Another Claude session")) and not prompt.startswith("<pasted_content")
+    st = state.find_by_session(payload.get("session_id", ""))
+    if not prompt or automatic or st is None or st["stage"] != "needs_clarification":
+        return
+    for _ in range(50):
+        try:
+            with state.lock(st["project"], st["ticket"]):
+                st = state.load(st["project"], st["ticket"])
+                if st["stage"] == "needs_clarification":
+                    st["clarification"]["heard"] = True
+                    state.save(st)
+                return
+        except state.StateError:  # a dt command is finishing
+            time.sleep(0.2)
 
 
 def on_stop(payload: dict, notify: Callable[..., None] = _notify) -> Optional[dict]:
@@ -236,6 +265,7 @@ def on_notification(payload: dict, notify: Callable[..., None] = _notify) -> Non
 
 HANDLERS = {
     "stop": on_stop, "pretool": on_pretool, "stopfailure": on_stop_failure, "notification": on_notification,
+    "prompt": on_prompt,
 }
 
 

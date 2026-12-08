@@ -93,6 +93,12 @@ def dirty(worktree: PathLike) -> bool:
     return bool(_git(worktree, "status", "--porcelain").strip())
 
 
+def restore(worktree: PathLike) -> None:
+    """Throws uncommitted changes away."""
+    _git(worktree, "reset", "-q", "--hard")
+    _git(worktree, "clean", "-fdq")
+
+
 def changed(worktree: PathLike, since_sha: str) -> List[str]:
     tracked = _git(worktree, "diff", "--name-only", "--no-renames", "-z", since_sha)
     untracked = _git(worktree, "ls-files", "--others", "--exclude-standard", "-z")

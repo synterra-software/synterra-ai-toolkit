@@ -321,7 +321,7 @@ class World(helpers.HomeTestCase):
         self.ok("start", "--session", "s1")
         self.ok("plan", "--file", self.file("plan.json", {
             "type": "feature", "slug": "close-button", "repos": list(repos), "merge_order": list(repos),
-            "criteria": [{"id": "AC1", "text": "Given A, then B"}],
+            "criteria": [{"id": "AC1", "text": "Given A, then B", "repos": list(repos)}],
         }))
         for current, following in zip(state.STAGES, state.STAGES[1:]):
             if current == stage:
@@ -334,7 +334,7 @@ class World(helpers.HomeTestCase):
             for repo in repos:
                 self.role("test-author", repo, {"src/a.test.ts" if repo == DESKTOP else "src/a.spec.ts": "expect(B)\n"})
             self.ok("evidence", "--file", self.file("tests.json", [
-                {"criterion": "AC1", "kind": "red", "command": "npm test", "exit_code": 1, "reason": "no B"},
+                {"criterion": "AC1", "repo": repo, "kind": "red", "command": "npm test", "exit_code": 1, "reason": "no B"} for repo in repos
             ]))
         elif stage == "code":
             for repo in repos:

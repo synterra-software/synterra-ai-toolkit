@@ -47,6 +47,7 @@ def new(project: str, ticket: str, title: str, url: str, session: str, runner: s
         "updated": 0,
         "requirements": None,
         "criteria": [],
+        "old_criteria": [],
         "tests": {},
         "repos": {},
         "merge_order": [],

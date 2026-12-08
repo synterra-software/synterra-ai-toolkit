@@ -155,6 +155,13 @@ class PretoolTest(HooksTestCase):
             (None, "NotebookEdit", {"notebook_path": wt + "/src/a.ipynb"}),
             (None, "AskUserQuestion", {"questions": []}),
             (None, "EnterPlanMode", {}),
+            (IMPLEMENTER, "Bash", {"command": "supabase db push"}),
+            (IMPLEMENTER, "Bash", {"command": "npx supabase functions deploy x"}),
+            (IMPLEMENTER, "Bash", {"command": "cd x && eas update --branch production"}),
+            (IMPLEMENTER, "Bash", {"command": "npx eas-cli@latest build"}),
+            (None, "Bash", {"command": "vercel --prod"}),
+            (None, "Bash", {"command": "npm publish"}),
+            (None, "Bash", {"command": "docker push x/y"}),
             (None, "mcp__atlassian__transitionJiraIssue", {}),
             (None, "mcp__atlassian__addCommentToJiraIssue", {}),
             (None, "mcp__github__merge_pull_request", {}),
@@ -194,15 +201,17 @@ class PretoolTest(HooksTestCase):
             (None, "Bash", {"command": "gh pr view 5 --json url && gh run view 5 --log-failed && gh pr checks 5"}),
             (None, "Bash", {"command": "gh api repos/o/r/pulls/5/comments"}),
             (None, "Bash", {"command": "npm run security-check; npm run build"}),
+            (IMPLEMENTER, "Bash", {"command": "supabase start && docker compose up -d && grep -rn 'eas update' docs"}),
             (None, "Read", {"file_path": "/x/a.ts"}),
             (None, "mcp__figma__get_design_context", {}),
             (None, "mcp__atlassian__getJiraIssue", {}),
         ]:
             self.assertIsNone(self.decide(*case), case)
 
-    def test_question_is_allowed_after_the_work_stopped(self):
+    def test_question_window_is_never_used(self):
+        # An answer given there would not count as a message of the person.
         self.set(stage="needs_clarification", previous_stage="tests")
-        self.assertIsNone(self.decide(None, "AskUserQuestion", {}))
+        self.assertEqual(self.decide(None, "AskUserQuestion", {}), "deny")
 
     def test_push_stays_denied_after_the_work_stopped(self):
         for stage in state.TERMINAL:
@@ -225,6 +234,41 @@ class PretoolTest(HooksTestCase):
         self.set(project="missing")  # now the only state of this session belongs to a project without settings
         shutil.rmtree(str(config.ticket_dir("taplo", T)))
         self.assertEqual(self.decide(None, "Bash", {"command": "ls"}), "deny")
+
+
+class PromptTest(HooksTestCase):
+    """Only a message a person typed after the question counts as an answer in the terminal."""
+
+    def setUp(self):
+        super().setUp()
+        self.set(stage="needs_clarification", previous_stage="tests", clarification={"kind": "question", "text": "?", "comment_id": "1"})
+
+    def heard(self, prompt="Red", **extra):
+        self.assertIsNone(hooks.on_prompt(self.payload(prompt=prompt, **extra)))
+        return bool(self.load()["clarification"].get("heard"))
+
+    def test_message_of_a_person(self):
+        self.assertTrue(self.heard())
+
+    def test_automatic_messages(self):
+        for prompt in ("<task-notification>x", "<agent-message from=a>", "Another Claude session sent a message:\n<x>", "/deliver-ticket TAPLO-1", "  ", None):
+            self.assertFalse(self.heard(prompt), prompt)
+
+    def test_other_session(self):
+        self.assertFalse(self.heard(session_id="other"))
+
+    def test_no_question(self):
+        self.set(stage="tests", previous_stage=None, clarification=None)
+        revision = self.load()["revision"]
+        hooks.on_prompt(self.payload(prompt="Hi"))
+        self.assertEqual(self.load()["revision"], revision)
+
+    def test_waits_for_a_running_command(self):
+        import threading
+        lock = state.lock("taplo", T)
+        lock.__enter__()
+        threading.Timer(0.5, lambda: lock.__exit__(None, None, None)).start()
+        self.assertTrue(self.heard())
 
 
 class PauseTest(HooksTestCase):
@@ -289,14 +333,14 @@ class HookCommandTest(HooksTestCase):
         self.assertEqual((code, json.loads(out)["decision"]), (0, "block"))
 
     def test_silent_when_there_is_nothing_to_say(self):
-        for name in ("stop", "pretool", "stopfailure", "notification"):
+        for name in ("stop", "pretool", "stopfailure", "notification", "prompt"):
             for stdin in ("", "not json", "[]", "{}", json.dumps({"session_id": "other"})):
                 self.assertEqual(self.run_hook(name, stdin), (0, "", ""), (name, stdin))
 
     def test_hooks_file(self):
         data = json.loads((helpers.PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]
-        self.assertEqual(set(data), {"Stop", "PreToolUse", "StopFailure", "Notification"})
-        for event, name in (("Stop", "stop"), ("PreToolUse", "pretool"), ("StopFailure", "stopfailure"), ("Notification", "notification")):
+        self.assertEqual(set(data), {"Stop", "PreToolUse", "StopFailure", "Notification", "UserPromptSubmit"})
+        for event, name in (("UserPromptSubmit", "prompt"), ("Stop", "stop"), ("PreToolUse", "pretool"), ("StopFailure", "stopfailure"), ("Notification", "notification")):
             hook = data[event][0]["hooks"][0]
             self.assertEqual(hook["command"], 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dt.py" hook ' + name)
             self.assertEqual(hook["timeout"], 60)
