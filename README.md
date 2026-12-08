@@ -184,6 +184,12 @@ codex plugin marketplace upgrade synterra-marketplace
 codex plugin add synterra-dev@synterra-marketplace
 ```
 
+## The `deliver-ticket` plugin
+
+A separate Claude Code plugin that takes a Jira ticket to pull requests ready for review with one terminal
+command, `deliver TAPLO-100`. Install it only if you run tickets this way; see
+[its README](plugins/deliver-ticket/README.md).
+
 ## Notes
 
 - Explicitly invoke a skill by typing `$` followed by its name in Codex or `/` followed by its name
@@ -198,6 +204,8 @@ synterra-ai-toolkit/
 ├── .agents/plugins/       # Codex marketplace manifest
 ├── .claude-plugin/        # plugin + marketplace manifests
 ├── .codex-plugin/         # Codex plugin manifest
+├── plugins/
+│   └── deliver-ticket/    # separate Claude Code plugin
 └── skills/
     ├── pr-description/
     ├── pr-review/

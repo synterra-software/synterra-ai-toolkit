@@ -53,7 +53,7 @@ class RulesTest(unittest.TestCase):
         env = launch.clean_env({
             "PATH": "/x", "ANTHROPIC_API_KEY": "k", "ANTHROPIC_AUTH_TOKEN": "k", "CLAUDE_CODE_USE_BEDROCK": "1",
             "CLAUDE_CODE_USE_VERTEX": "1", "CLAUDE_CODE_USE_FOUNDRY": "1", "ANTHROPIC_BASE_URL": "u",
-            "CLAUDE_CODE_SUBAGENT_MODEL": "haiku",
+            "CLAUDE_CODE_SUBAGENT_MODEL": "haiku", "CLAUDE_CODE_EFFORT_LEVEL": "low",
         })
         self.assertEqual(env, {"PATH": "/x", "CLAUDE_CODE_DISABLE_FAST_MODE": "1"})
 

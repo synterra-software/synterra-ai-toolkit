@@ -437,6 +437,14 @@ class RoleTest(FlowTestCase):
         flow.role_begin(self.d, T, "implementer", DESKTOP)
         self.refused(flow.role_end, "implementer", DESKTOP)
 
+    def test_role_begin_tells_what_the_role_needs(self):
+        self.to("code")
+        out = flow.role_begin(self.d, T, "implementer", DESKTOP)
+        self.assertIn("synterra-dev:react-engineering", out["skills"])
+        self.assertIn("src/**/*.test.tsx", out["test_files"])
+        self.assertIn("npm run typecheck", out["checks"])
+        self.assertEqual(out["worktree"], self.load()["repos"][DESKTOP]["worktree"])
+
     def test_role_end_without_begin(self):
         self.to("code")
         self.refused(flow.role_end, "implementer", DESKTOP)
@@ -987,6 +995,7 @@ class StopTest(FlowTestCase):
         out = flow.status(self.d, T)
         self.assertEqual((out["stage"], out["discord_error"]), ("tests", "Discord відповів 500"))
         self.assertNotIn("before", json.dumps(out))
+        self.assertEqual(out["folder"], str(config.ticket_dir("taplo", T)))
 
 
 class PreflightTest(FlowTestCase):

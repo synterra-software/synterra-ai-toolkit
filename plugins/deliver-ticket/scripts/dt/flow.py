@@ -100,6 +100,7 @@ def _summary(st: dict) -> dict:
     )
     out = {key: st[key] for key in keys}
     out["key"] = st["ticket"]
+    out["folder"] = str(config.ticket_dir(st["project"], st["ticket"]))
     out["repos"] = {
         name: dict(
             {k: repo.get(k) for k in ("branch", "worktree", "base_sha", "head_sha", "pr", "reviewed")},
@@ -277,7 +278,7 @@ def _baseline(d: Deps, project: dict, st: dict, name: str) -> None:
 def role_begin(d: Deps, ticket: str, role: str, repo: str) -> dict:
     if role not in roles.ROLES:
         raise Refused("Немає такої ролі: " + role)
-    _, st = _working(ticket, ROLE_STAGE[role])
+    project, st = _working(ticket, ROLE_STAGE[role])
     box = _repo(st, repo)
     opened = box["role"] if box["role"] and "before" in box["role"] else None
     if opened and opened["name"] != role:
@@ -285,7 +286,12 @@ def role_begin(d: Deps, ticket: str, role: str, repo: str) -> dict:
     if not opened:
         box["role"] = {"name": role, "before": d.gitops.fingerprint(box["worktree"])}
         state.save(st)
-    return {"role": role, "repo": repo, "worktree": box["worktree"], "base_sha": box["base_sha"], "head_sha": box["head_sha"]}
+    settings = project["repos"][repo]
+    return {
+        "role": role, "repo": repo, "worktree": box["worktree"], "base_sha": box["base_sha"], "head_sha": box["head_sha"],
+        "skills": ["synterra-dev:" + skill for skill in settings["skills"]],
+        "test_files": settings["tests"], "checks": settings["checks"],
+    }
 
 
 def role_end(d: Deps, ticket: str, role: str, repo: str) -> dict:

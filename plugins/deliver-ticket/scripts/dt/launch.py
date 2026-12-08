@@ -15,6 +15,8 @@ from dt import config, discord, flow, proc, secrets, state
 FABLE_VERSION = (2, 1, 321)
 DAY = 24 * 60 * 60
 PAID = re.compile(r"(ANTHROPIC_.*|CLAUDE_CODE_USE_.*)\Z")
+# These would override the model and effort fixed for the roles.
+ROLE_OVERRIDES = ("CLAUDE_CODE_SUBAGENT_MODEL", "CLAUDE_CODE_EFFORT_LEVEL")
 MARK = "installed by deliver-ticket"
 USAGE = "Запуск: deliver TAPLO-100 [--allow-more-fixes] | deliver --test-discord | deliver --install"
 WRAPPER = '''#!/usr/bin/env python3
@@ -61,7 +63,7 @@ def billing_problems(auth: dict, settings: dict) -> List[str]:
 
 
 def clean_env(env: Dict[str, str]) -> Dict[str, str]:
-    kept = {k: v for k, v in env.items() if not PAID.match(k) and k != "CLAUDE_CODE_SUBAGENT_MODEL"}
+    kept = {k: v for k, v in env.items() if not PAID.match(k) and k not in ROLE_OVERRIDES}
     kept["CLAUDE_CODE_DISABLE_FAST_MODE"] = "1"
     return kept
 
