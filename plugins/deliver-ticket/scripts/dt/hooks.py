@@ -1,6 +1,7 @@
 """Claude Code hooks: keep the run going, keep it inside its limits, report pauses.
 
-They act only in a session whose id is written in a ticket's state. They guard against mistakes of the
+They act only in a session whose id is written in a ticket's state; in all others they only keep the roles from
+starting. They guard against mistakes of the
 agent, not against an attacker: reading a command as text cannot be complete.
 """
 import json
@@ -12,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from dt import config, roles, state
+from dt import config, roles, skills, state
 
 RETURNS = 3
 PREFIX = "deliver-ticket:"
@@ -124,6 +125,18 @@ def _write(raw: str, role: Optional[str], st: dict, project: dict) -> Optional[s
     return "роль пише лише в робочу папку свого репозиторію"
 
 
+# --- skills --------------------------------------------------------------------------------------
+
+def _not_loaded(agent: str, role: str, st: dict, project: dict) -> List[str]:
+    """Skills the agent still has to load. Which of several open repositories is its own, only its skills tell."""
+    have = skills.loaded(st, agent)
+    left = [
+        [name for name in skills.for_role(project, role, repo) if name not in have]
+        for repo, box in st["repos"].items() if (box.get("role") or {}).get("name") == role and "before" in box["role"]
+    ]
+    return min(left, key=len) if left else []
+
+
 # --- handlers ------------------------------------------------------------------------------------
 
 def _deny(reason: str) -> dict:
@@ -143,6 +156,14 @@ def _judge(payload: dict, st: dict) -> Optional[str]:
     if payload.get("agent_id") or payload.get("agent_type"):
         agent = payload.get("agent_type") or ""
         role = agent[len(PREFIX):] if agent.startswith(PREFIX) else ""  # any other agent only reads
+    who = payload.get("agent_id") or payload.get("agent_type") or ""
+    if tool == "Skill":
+        skills.remember(st, who, given.get("skill") or "")
+        return None
+    if role in roles.ROLES and tool in ("Bash", "Edit", "Write", "NotebookEdit"):
+        missing = _not_loaded(who, role, st, project)
+        if missing:
+            return "спершу завантаж через Skill: " + ", ".join(missing)
     if tool == "Bash":
         return _bash(given["command"], role, project)
     if tool == "Read":
@@ -160,6 +181,8 @@ def _judge(payload: dict, st: dict) -> Optional[str]:
 
 
 def on_pretool(payload: dict) -> Optional[dict]:
+    if str((payload.get("tool_input") or {}).get("subagent_type")).startswith(PREFIX) and not config.launched_for():
+        return _deny("ролі працюють лише в deliver, а його запускає тільки людина в терміналі")
     st = state.find_by_session(payload.get("session_id", ""))
     if st is None:
         return None
@@ -210,7 +233,7 @@ def on_prompt(payload: dict) -> None:
 
 def on_stop(payload: dict, notify: Callable[..., None] = _notify) -> Optional[dict]:
     st = _working(payload)
-    if st is None or _waits(payload.get("background_tasks") or []):
+    if st is None or config.launched_for() != st["ticket"] or _waits(payload.get("background_tasks") or []):
         return None
     try:
         with state.lock(st["project"], st["ticket"]):

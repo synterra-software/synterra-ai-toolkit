@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 import helpers
-from dt import config, flow, hooks, jira as jira_module, proc, state
+from dt import config, flow, hooks, jira as jira_module, proc, skills, state
 from dt.github import GithubError
 
 T = "TAPLO-1"
@@ -210,6 +210,7 @@ class FlowTestCase(helpers.HomeTestCase):
         flow.role_end(self.d, T, role, repo)
 
     def bodies(self, *repos):
+        self.skill("pr-description")
         folder = self.home / "bodies"
         folder.mkdir(exist_ok=True)
         for repo in repos or (DESKTOP,):
@@ -259,6 +260,19 @@ class FlowTestCase(helpers.HomeTestCase):
 
     def pass_draft_pr(self, repos, kind):
         flow.publish(self.d, T, self.bodies(*repos))
+        self.qa_plan()
+
+    def skill(self, name):
+        hooks.on_pretool({
+            "session_id": self.load()["session"], "tool_name": "Skill", "tool_input": {"skill": "synterra-dev:" + name},
+        })
+
+    def qa_file(self):
+        return config.ticket_dir("taplo", T) / "qa-test-plan.md"
+
+    def qa_plan(self, text="# TAPLO-1: як перевірити\n\n| ID |\n|---|\n| TC-01 |"):
+        self.skill("qa-test-plan")
+        self.qa_file().write_text(text, encoding="utf-8")
 
 
 class StartTest(FlowTestCase):
@@ -291,13 +305,6 @@ class StartTest(FlowTestCase):
         self.jira.issues[T]["done"] = True
         self.refused(flow.start, "s1")
         self.assertEqual(self.jira.calls, [])
-
-    def test_start_requires_launcher(self):
-        for value in (None, "TAPLO-2"):
-            os.environ.pop("DELIVER_RUN", None)
-            if value:
-                os.environ["DELIVER_RUN"] = value
-            self.assertIn("deliver " + T, str(self.refused(flow.start, "s1")))
 
     def test_start_requires_session(self):
         self.refused(flow.start, "")
@@ -651,6 +658,7 @@ class RoleTest(FlowTestCase):
     def test_role_begin_tells_what_the_role_needs(self):
         self.to("code")
         out = flow.role_begin(self.d, T, "implementer", DESKTOP)
+        self.assertEqual(out["skills"], skills.for_role(config.load_project("taplo"), "implementer", DESKTOP))
         self.assertIn("synterra-dev:react-engineering", out["skills"])
         self.assertIn("src/**/*.test.tsx", out["test_files"])
         self.assertIn("npm run typecheck", out["checks"])
@@ -1092,8 +1100,16 @@ class PublishTest(FlowTestCase):
         row = [line for line in body.splitlines() if line.startswith("| AC1")][0]
         self.assertIn("a \\| b second @<!-- -->everyone", row)
 
+    def test_description_needs_the_skill(self):
+        self.to("draft_pr")
+        bodies = self.bodies()
+        (config.ticket_dir("taplo", T) / ".state.skills").unlink()
+        self.assertIn("synterra-dev:pr-description", str(self.refused(flow.publish, bodies)))
+        self.assertNotIn("push", [c[0] for c in self.git.calls])
+
     def test_missing_body_is_refused_before_push(self):
         self.to("draft_pr")
+        self.bodies()
         empty = self.home / "empty"
         empty.mkdir()
         self.refused(flow.publish, empty)
@@ -1231,6 +1247,74 @@ class ReadyTest(FlowTestCase):
         flow.ready(self.d, T)
         text = [c for c in self.jira.calls if c[0] == "comment"][0][1]
         self.assertLess(text.index("taplo-backend/pull/5"), text.index("taplo-desktop/pull/6"))
+
+    def comments(self):
+        return [c for c in self.jira.calls if c[0] == "comment"]
+
+    def test_plan_for_testers_is_posted_after_the_ticket_is_in_review(self):
+        self.to("ci")
+        out = flow.ready(self.d, T)
+        self.assertEqual([c[0] for c in self.jira.calls][-3:], ["transition", "comment", "comment"])
+        first, second = self.comments()
+        self.assertIn("Ready for review", first[1])
+        self.assertEqual([b["type"] for b in second[1]["content"]], ["heading", "table"])
+        self.assertEqual(out["test_plan"], "https://jira/browse/TAPLO-1?focusedCommentId=" + self.jira.own[second[3]])
+
+    def test_no_plan_for_testers_keeps_the_draft(self):
+        self.to("ci")
+        for text in (None, " \n"):
+            self.qa_file().unlink() if text is None else self.qa_file().write_text(text)
+            error = self.refused(flow.ready)
+            self.assertIn("qa-test-plan", error.next)
+            self.assertTrue(self.github.prs[DESKTOP]["draft"])
+            self.assertEqual((self.load()["stage"], self.comments()), ("ci", []))
+
+    def test_plan_for_testers_needs_the_skill(self):
+        self.to("ci")
+        (config.ticket_dir("taplo", T) / ".state.skills").unlink()
+        self.assertIn("synterra-dev:qa-test-plan", str(self.refused(flow.ready)))
+        self.assertTrue(self.github.prs[DESKTOP]["draft"])
+
+    def test_plan_for_testers_that_jira_would_refuse(self):
+        self.to("ci")
+        self.qa_plan("слово " * 6000)
+        self.assertIn("завелик", str(self.refused(flow.ready)))
+        self.assertTrue(self.github.prs[DESKTOP]["draft"])
+
+    def test_problems_come_before_the_plan_for_testers(self):
+        self.to("ci")
+        self.qa_file().unlink()
+        self.github.ci[DESKTOP] = [{"checks": "fail"}]
+        self.assertNotIn("qa-test-plan", self.refused(flow.ready).next)
+
+    def test_plan_for_testers_is_posted_once(self):
+        self.to("ci")
+        real, count = self.jira.comment, []
+
+        def fail_second(*args, **kwargs):
+            count.append(1)
+            if len(count) == 2:
+                raise jira_module.JiraError("Jira недоступна")
+            return real(*args, **kwargs)
+
+        self.jira.comment = fail_second
+        self.refused(flow.ready)
+        self.assertFalse(self.load()["jira_synced"])
+        flow.start(self.d, T, "s2")
+        self.qa_plan("# Same plan in other words")
+        flow.ready(self.d, T)
+        self.assertEqual(len(self.comments()), 2)
+        self.assertTrue(self.load()["jira_synced"])
+
+    def test_old_plan_for_testers_does_not_survive_a_fix(self):
+        self.to("ci")
+        flow.fix(self.d, T, "code", "bug")
+        for step, following in (("code", "verify"), ("verify", "review"), ("review", "draft_pr")):
+            getattr(self, "pass_" + step)((DESKTOP,), "red")
+            flow.advance(self.d, T, following)
+        self.assertTrue(self.qa_file().exists())
+        flow.publish(self.d, T, self.bodies())
+        self.assertFalse(self.qa_file().exists())
 
     def test_ticket_closed_by_a_person_is_not_reopened(self):
         self.to("ci")
@@ -1432,22 +1516,17 @@ class StopTest(FlowTestCase):
 class PreflightTest(FlowTestCase):
     def setUp(self):
         super().setUp()
-        os.environ["CLAUDE_CONFIG_DIR"] = str(self.home / "claude")
         os.environ["DISCORD_WEBHOOK_URL"] = "https://hook"
-        plugins = self.home / "claude" / "plugins"
-        plugins.mkdir(parents=True)
-        (plugins / "installed_plugins.json").write_text('{"plugins": {"synterra-dev@m": []}}')
 
     def test_everything_is_fine(self):
         out = flow.preflight(self.d, "taplo")
         self.assertEqual((out["github"], out["jira"], out["warnings"]), ("octocat", "Me", []))
         self.assertIn("taplo-specs", out["clones"])
 
-    def test_discord_and_skills_only_warn(self):
+    def test_discord_only_warns(self):
         os.environ["DISCORD_WEBHOOK_URL"] = ""
         os.environ["PATH"] = str(self.home)
-        (self.home / "claude" / "plugins" / "installed_plugins.json").unlink()
-        self.assertEqual(len(flow.preflight(self.d, "taplo")["warnings"]), 2)
+        self.assertEqual(len(flow.preflight(self.d, "taplo")["warnings"]), 1)
 
     def test_jira_is_required(self):
         def fail():

@@ -3,7 +3,7 @@ import re
 import unittest
 
 import helpers
-from dt import config, flow, roles
+from dt import config, flow, roles, skills
 
 AGENTS = helpers.PLUGIN / "agents"
 SKILL = helpers.PLUGIN / "skills" / "deliver-ticket" / "SKILL.md"
@@ -30,6 +30,22 @@ class PromptsTest(unittest.TestCase):
             tools = {t.strip() for t in head["tools"].split(",")}
             self.assertEqual({"Edit", "Write"} & tools, set() if role in ("verifier", "reviewer") else {"Edit", "Write"})
             self.assertNotIn("Agent", tools)
+
+    def test_claude_never_starts_it_itself(self):
+        self.assertEqual(frontmatter(SKILL)["disable-model-invocation"], "true")
+        for role in roles.ROLES:
+            self.assertIn("Never start it yourself", frontmatter(AGENTS / (role + ".md"))["description"])
+
+    def test_agents_load_the_skills_they_are_given(self):
+        for role in roles.ROLES:
+            self.assertIn("Skill", [t.strip() for t in frontmatter(AGENTS / (role + ".md"))["tools"].split(",")])
+            self.assertRegex((AGENTS / (role + ".md")).read_text(encoding="utf-8"), r"Load\s+those\s+skills\s+first", role)
+
+    def test_orchestrator_loads_its_skills(self):
+        text = SKILL.read_text(encoding="utf-8")
+        for name in (skills.PULL_REQUEST, skills.TEST_PLAN):
+            self.assertIn("Load `{}`".format(skills.full(name)), text)
+        self.assertIn(flow.TEST_PLAN_FILE, text)
 
     def test_agents_do_not_run_the_orchestrator_commands(self):
         for role in roles.ROLES:

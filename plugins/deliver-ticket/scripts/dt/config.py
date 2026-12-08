@@ -38,6 +38,11 @@ def project_for(ticket: str) -> dict:
     raise ConfigError("Немає налаштувань для проєкту Jira " + match.group(1))
 
 
+def launched_for() -> str:
+    """The ticket a person started with `deliver` in this very run, or "". Only then may anything be done."""
+    return os.environ.get("DELIVER_RUN") or ""
+
+
 def ticket_dir(project: str, ticket: str) -> Path:
     return home() / project / ticket
 

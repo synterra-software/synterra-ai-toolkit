@@ -309,6 +309,14 @@ class World(helpers.HomeTestCase):
 
     # --- the work of the orchestrator and its subagents ----------------------------------------
 
+    def skill(self, name, **agent):
+        answer = self.hook("pretool", session_id=self.load()["session"], tool_name="Skill", tool_input={"skill": "synterra-dev:" + name}, **agent)
+        self.assertIsNone(answer)
+
+    def qa_plan(self):
+        self.skill("qa-test-plan")
+        self.file("qa-test-plan.md", "# TAPLO-1: як перевірити\n\n| ID | Кроки |\n|---|---|\n| TC-01 | **Відкрити** вікно |\n")
+
     def role(self, role, repo, files=None):
         worktree = self.ok("role-begin", "--role", role, "--repo", repo)["worktree"]
         for name, content in (files or {}).items():
@@ -355,6 +363,7 @@ class World(helpers.HomeTestCase):
             self.ok("findings", "--file", self.file("findings.json", []))
         elif stage == "draft_pr":
             self.publish(repos)
+            self.qa_plan()
 
     def finish(self, stage, repos=(DESKTOP,)):
         """Walks from a stage to ready."""
@@ -377,6 +386,7 @@ class World(helpers.HomeTestCase):
         return self.git(seed, "rev-parse", "HEAD")
 
     def publish(self, repos=(DESKTOP,), run=None):
+        self.skill("pr-description")
         for repo in repos:
             self.file("bodies/{}.md".format(repo), "## WHAT\n" + repo)
         return (run or self.ok)("publish", "--bodies", str(config.ticket_dir("taplo", TICKET) / "bodies"))

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 import helpers
-from dt import config, hooks, state
+from dt import config, hooks, skills, state
 
 T = "TAPLO-1"
 DT = 'python3 "/p/scripts/dt.py" '
@@ -19,6 +19,7 @@ VERIFIER, REVIEWER = "deliver-ticket:verifier", "deliver-ticket:reviewer"
 class HooksTestCase(helpers.HomeTestCase):
     def setUp(self):
         super().setUp()
+        os.environ["DELIVER_RUN"] = T
         self.notified = []
         self.ticket_dir = config.ticket_dir("taplo", T)
         self.worktree = self.ticket_dir / "worktrees" / "taplo-desktop"
@@ -57,6 +58,43 @@ class OtherSessionTest(HooksTestCase):
 
     def test_no_session(self):
         self.assertIsNone(hooks.on_pretool({"tool_name": "Bash", "tool_input": {"command": "git push"}}))
+
+
+class LauncherTest(HooksTestCase):
+    """Only a person starts the work, and only with `deliver`."""
+
+    def agent(self, kind, tool="Agent", session="other"):
+        return hooks.on_pretool(self.payload(session_id=session, tool_name=tool, tool_input={"subagent_type": kind}))
+
+    def test_roles_do_not_start_in_other_sessions(self):
+        for value in (None, ""):
+            os.environ.pop("DELIVER_RUN", None)
+            os.environ.update({} if value is None else {"DELIVER_RUN": value})
+            for session in ("other", "s1"):
+                for kind in (IMPLEMENTER, TESTER, VERIFIER, REVIEWER):
+                    for tool in ("Agent", "Task"):
+                        reason = self.agent(kind, tool, session)["hookSpecificOutput"]["permissionDecisionReason"]
+                        self.assertIn("deliver", reason)
+
+    def test_other_agents_start(self):
+        os.environ.pop("DELIVER_RUN")
+        for kind in ("Explore", "other:implementer", None):
+            self.assertIsNone(self.agent(kind))
+        self.assertIsNone(hooks.on_pretool(self.payload(session_id="other", tool_name="Agent")))
+
+    def test_roles_start_inside_deliver(self):
+        self.assertIsNone(self.agent(IMPLEMENTER, session="s1"))
+
+    def test_reopened_session_is_not_pushed_to_work(self):
+        for value in (None, "TAPLO-2"):
+            os.environ.pop("DELIVER_RUN", None)
+            os.environ.update({} if value is None else {"DELIVER_RUN": value})
+            self.assertIsNone(self.stop())
+        self.assertEqual(self.load()["guard"]["returns"], 0)
+
+    def test_reopened_session_keeps_its_limits(self):
+        os.environ.pop("DELIVER_RUN")
+        self.assertIsNotNone(hooks.on_pretool(self.payload(tool_name="Bash", tool_input={"command": "git push"})))
 
 
 class StopTest(HooksTestCase):
@@ -236,6 +274,85 @@ class PretoolTest(HooksTestCase):
         self.assertEqual(self.decide(None, "Bash", {"command": "ls"}), "deny")
 
 
+class SkillsTest(HooksTestCase):
+    """A role does nothing before it has loaded the skills of its repository."""
+
+    NAMES = ["software-engineering", "frontend-engineering", "react-engineering", "electron-engineering"]
+
+    def setUp(self):
+        super().setUp()
+        self.begin("taplo-desktop", "implementer")
+
+    def begin(self, repo, role):
+        st = self.load()
+        worktree = self.ticket_dir / "worktrees" / repo
+        worktree.mkdir(parents=True, exist_ok=True)
+        st["repos"][repo] = {"worktree": str(worktree), "branch": "b", "pr": None, "role": {"name": role, "before": {}}}
+        state.save(st)
+
+    def call(self, tool, agent="a1", role=IMPLEMENTER, **given):
+        extra = {"agent_type": role, "agent_id": agent} if agent else {}
+        out = hooks.on_pretool(self.payload(tool_name=tool, tool_input=given, **extra))
+        return out and out["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def use(self, *names, agent="a1", role=IMPLEMENTER):
+        for name in names:
+            self.assertIsNone(self.call("Skill", agent, role, skill="synterra-dev:" + name))
+
+    def test_work_waits_for_every_skill(self):
+        path = str(self.worktree / "src" / "a.ts")
+        self.use(*self.NAMES[:-1])
+        for tool, given in (("Bash", {"command": "ls"}), ("Edit", {"file_path": path}), ("Write", {"file_path": path})):
+            reason = self.call(tool, **given)
+            self.assertIn("synterra-dev:electron-engineering", reason)
+            self.assertNotIn("react", reason)
+        self.assertIsNone(self.call("Read", file_path=path))
+        self.use(self.NAMES[-1])
+        self.assertIsNone(self.call("Bash", command="ls"))
+        self.assertIsNone(self.call("Edit", file_path=path))
+
+    def test_limits_stay_after_the_skills(self):
+        self.use(*self.NAMES)
+        self.assertIn("git push", self.call("Bash", command="git push"))
+
+    def test_each_agent_loads_its_own(self):
+        self.use(*self.NAMES)
+        self.assertIn("software-engineering", self.call("Bash", agent="a2", command="ls"))
+
+    def test_reviewer_needs_the_review_skill_too(self):
+        self.begin("taplo-desktop", "reviewer")
+        self.use(*self.NAMES, role=REVIEWER)
+        self.assertIn("synterra-dev:pr-review", self.call("Bash", role=REVIEWER, command="git diff"))
+        self.use("pr-review", role=REVIEWER)
+        self.assertIsNone(self.call("Bash", role=REVIEWER, command="git diff"))
+
+    def test_same_role_in_two_repositories(self):
+        self.begin("taplo-backend", "implementer")
+        self.use(*self.NAMES)
+        self.assertIsNone(self.call("Bash", command="ls"))
+        self.use("software-engineering", "backend-engineering", agent="a2")
+        self.assertIn("nestjs-engineering", self.call("Bash", agent="a2", command="ls"))
+
+    def test_orchestrator_and_other_agents_are_free(self):
+        self.assertIsNone(self.call("Bash", agent=None, command="ls"))
+        self.assertIsNone(self.call("Bash", role="Explore", command="ls"))
+
+    def test_skills_of_the_orchestrator_are_remembered(self):
+        self.use("pr-description", agent=None)
+        self.use("qa-test-plan", agent="a1")
+        self.assertEqual(skills.loaded(self.load()), {"synterra-dev:pr-description"})
+
+    def test_finished_role_needs_nothing(self):
+        st = self.load()
+        st["repos"]["taplo-desktop"]["role"] = {"name": "implementer", "done": {}}
+        state.save(st)
+        self.assertIsNone(self.call("Bash", command="ls"))
+
+    def test_other_sessions_leave_no_trace(self):
+        hooks.on_pretool(self.payload(session_id="other", tool_name="Skill", tool_input={"skill": "synterra-dev:pr-description"}))
+        self.assertEqual(skills.loaded(self.load()), set())
+
+
 class PromptTest(HooksTestCase):
     """Only a message a person typed after the question counts as an answer in the terminal."""
 
@@ -345,7 +462,7 @@ class HookCommandTest(HooksTestCase):
             self.assertEqual(hook["command"], 'python3 "${CLAUDE_PLUGIN_ROOT}/scripts/dt.py" hook ' + name)
             self.assertEqual(hook["timeout"], 60)
         import re
-        for tool in ("Bash", "Read", "Edit", "Write", "NotebookEdit", "AskUserQuestion", "EnterPlanMode", "mcp__x__y"):
+        for tool in ("Agent", "Task", "Bash", "Read", "Skill", "Edit", "Write", "NotebookEdit", "AskUserQuestion", "EnterPlanMode", "mcp__x__y"):
             self.assertTrue(re.fullmatch(data["PreToolUse"][0]["matcher"], tool), tool)
 
 

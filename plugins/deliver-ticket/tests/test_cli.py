@@ -11,6 +11,10 @@ SCRIPT = helpers.PLUGIN / "scripts" / "dt.py"
 
 
 class CliTest(helpers.HomeTestCase):
+    def setUp(self):
+        super().setUp()
+        os.environ["DELIVER_RUN"] = "TAPLO-1"
+
     def dt(self, *args, stdin=""):
         result = subprocess.run(
             [sys.executable, str(SCRIPT)] + list(args), input=stdin.encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE
@@ -37,11 +41,28 @@ class CliTest(helpers.HomeTestCase):
     def test_bad_ticket(self):
         self.assertEqual(self.dt("status", "nonsense")[0], 2)
 
-    def test_start_without_launcher(self):
-        os.environ.pop("DELIVER_RUN", None)
-        code, out = self.dt("start", "TAPLO-1", "--session", "s")
-        self.assertEqual(code, 2)
-        self.assertIn("deliver TAPLO-1", out["error"])
+    def test_nothing_works_without_the_launcher(self):
+        before = self.saved(stage="tests", session="s1")
+        calls = [
+            ("start", "TAPLO-1", "--session", "s"), ("block", "TAPLO-1", "--reason", "x"), ("publish", "TAPLO-1", "--bodies", "x"),
+            ("ready", "TAPLO-1"), ("cancel", "TAPLO-1"), ("allow-more-fixes", "TAPLO-1"), ("preflight",),
+        ]
+        for value in (None, "", "TAPLO-2"):
+            os.environ.pop("DELIVER_RUN")
+            os.environ.update({} if value is None else {"DELIVER_RUN": value})
+            for call in calls:
+                if call == ("preflight",) and value:
+                    continue
+                code, out = self.dt(*call)
+                self.assertEqual(code, 2, call)
+                self.assertIn("deliver TAPLO-", out["error"])
+            os.environ["DELIVER_RUN"] = ""
+        self.assertEqual(state.load("taplo", "TAPLO-1"), before)
+
+    def test_reading_works_without_the_launcher(self):
+        self.saved()
+        os.environ.pop("DELIVER_RUN")
+        self.assertEqual(self.dt("status", "TAPLO-1")[0], 0)
 
     def test_input_file(self):
         self.saved(stage="tests", criteria=[{"id": "AC1", "text": "x", "repos": ["taplo-desktop"]}])

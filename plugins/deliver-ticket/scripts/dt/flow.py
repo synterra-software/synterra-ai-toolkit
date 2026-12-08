@@ -7,13 +7,15 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import urlsplit
 
-from dt import config, gate, roles, secrets, state
+from dt import config, gate, markdown, roles, secrets, skills, state
 from dt.github import GithubError
 from dt.jira import JiraError
 
 BRANCH_TYPES = ("feature", "bugfix", "hotfix", "chore")
 ROLE_STAGE = {"test-author": "tests", "implementer": "code", "verifier": "verify", "reviewer": "review"}
 POLL_SECONDS = 30
+TEST_PLAN_FILE = "qa-test-plan.md"
+COMMENT_LIMIT = 32000  # Jira takes 32767 characters; what it counts is not documented, so the whole document is counted
 PREPARE = "виконай plan ще раз із тим самим plan.json: робочі папки треба підготувати заново"
 NEXT = state.NEXT
 
@@ -132,13 +134,6 @@ def preflight(d: Deps, name: str) -> dict:
     out = {"github": d.github.login(), "jira": d.jira(project).me()["name"], "warnings": []}  # type: Dict[str, Any]
     if not secrets.discord_webhook():
         out["warnings"].append("Discord не налаштовано: сповіщень не буде")
-    folder = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-    try:
-        installed = json.loads((folder / "plugins" / "installed_plugins.json").read_text(encoding="utf-8"))["plugins"]
-    except (OSError, ValueError, KeyError):
-        installed = {}
-    if not any(key.startswith("synterra-dev@") for key in installed):
-        out["warnings"].append("Плагін synterra-dev не встановлено: ролі працюватимуть без його скілів")
     out["clones"] = {
         repo: str(d.gitops.ensure_clone(project, repo))
         for repo in list(project["repos"]) + project["context_repos"]
@@ -148,8 +143,6 @@ def preflight(d: Deps, name: str) -> dict:
 
 def start(d: Deps, ticket: str, session: str) -> dict:
     project = config.project_for(ticket)
-    if os.environ.get("DELIVER_RUN") != ticket:
-        raise Refused("Тікет запускають у терміналі командою: deliver " + ticket)
     if not session:
         raise Refused("Немає id сесії Claude")
     jira = d.jira(project)
@@ -393,7 +386,7 @@ def role_begin(d: Deps, ticket: str, role: str, repo: str) -> dict:
     settings = project["repos"][repo]
     return {
         "role": role, "repo": repo, "worktree": box["worktree"], "base_sha": box["base_sha"], "head_sha": box["head_sha"],
-        "skills": ["synterra-dev:" + skill for skill in settings["skills"]],
+        "skills": skills.for_role(project, role, repo),
         "test_files": settings["tests"], "checks": settings["checks"],
         "criteria": [{"id": c["id"], "text": c["text"]} for c in st["criteria"] if repo in c["repos"]],
         "decisions": st["decisions"],
@@ -689,6 +682,15 @@ def status(d: Deps, ticket: str) -> dict:
 
 # --- pull requests and CI ------------------------------------------------------------------------
 
+def _loaded(st: dict, skill: str) -> None:
+    if skills.full(skill) not in skills.loaded(st):
+        raise Refused("Скіл {} ще не завантажено".format(skills.full(skill)), "завантаж його через Skill, онови текст за ним і повтори")
+
+
+def _test_plan_path(st: dict) -> Path:
+    return config.ticket_dir(st["project"], st["ticket"]) / TEST_PLAN_FILE
+
+
 def _cell(text: str) -> str:
     return " ".join(str(text).split()).replace("|", "\\|").replace("@", "@<!-- -->")
 
@@ -717,6 +719,7 @@ def _body(st: dict, own: str, name: str) -> str:
 
 def publish(d: Deps, ticket: str, bodies: Path) -> dict:
     project, st = _working(ticket, "draft_pr")
+    _loaded(st, skills.PULL_REQUEST)
     org, own = project["github_org"], {}
     for name, box in st["repos"].items():
         path = Path(bodies) / (name + ".md")
@@ -750,6 +753,8 @@ def publish(d: Deps, ticket: str, bodies: Path) -> dict:
             d.github.to_draft(org, name, pr["number"])
     for name in st["merge_order"]:
         d.github.update_body(org, name, st["repos"][name]["pr"]["number"], write(name))
+    if _test_plan_path(st).exists():  # it describes the code before this publication
+        _test_plan_path(st).unlink()
     return _summary(st)
 
 
@@ -796,11 +801,24 @@ def ci(d: Deps, ticket: str, retry_infra: bool = False) -> dict:
     return {"passed": False, "timeout": True, "checks": seen, "next": "ci --retry-infra або block"}
 
 
+def _test_plan(st: dict) -> dict:
+    _loaded(st, skills.TEST_PLAN)
+    path = _test_plan_path(st)
+    text = path.read_text(encoding="utf-8").strip() if path.is_file() else ""
+    if not text:
+        raise Refused("Немає плану для тестувальника: {}".format(path), "напиши його за скілом {} і повтори ready".format(skills.full(skills.TEST_PLAN)))
+    document = markdown.to_adf(text)
+    size = len(json.dumps(document, ensure_ascii=False, separators=(",", ":")))
+    if size > COMMENT_LIMIT:
+        raise Refused("План для тестувальника завеликий для коментаря Jira: {} з {}".format(size, COMMENT_LIMIT), "скороти його й повтори ready")
+    return document
+
+
 def ready(d: Deps, ticket: str) -> dict:
     project, st = _load(ticket)
     jira = d.jira(project)
     if st["stage"] == "ready" and not st["jira_synced"]:
-        return _sync_jira(project, st, jira)
+        return _sync_jira(st, jira, _test_plan(st))
     project, st = _working(ticket, "ci")
     _same_requirements(jira, st)
     org, live, prs = project["github_org"], {}, {}
@@ -815,30 +833,32 @@ def ready(d: Deps, ticket: str) -> dict:
     found = gate.problems(st, project, live)
     if found:
         raise Refused("Ще не готово: " + "; ".join(found), "усунь кожну причину; критерій на око — clarify --kind manual_check")
+    test_plan = _test_plan(st)
     for name, pr in prs.items():
         if pr["draft"]:
             d.github.mark_ready(org, name, pr["number"])
     state.advance(st, "ready")
     st["jira_synced"] = False
     _save(d, st, "ready")
-    return _sync_jira(project, st, jira)
+    return _sync_jira(st, jira, test_plan)
 
 
-def _sync_jira(project: dict, st: dict, jira: Any) -> dict:
+def _sync_jira(st: dict, jira: Any, test_plan: dict) -> dict:
     urls = [st["repos"][name]["pr"]["url"] for name in st["merge_order"]]
     lines = ["Ready for review:"] + ["- " + url for url in urls]
     if len(urls) > 1:
         lines.append("\nMerge in this order.")
-    tag = "ready-" + hashlib.sha256("\n".join(urls).encode("utf-8")).hexdigest()[:6]
+    digest = hashlib.sha256("\n".join(urls).encode("utf-8")).hexdigest()[:6]
     try:
         if not jira.issue(st["ticket"])["done"]:
             jira.transition(st["ticket"], "in_review")
-        st["ready_comment"] = jira.comment(st["ticket"], "\n".join(lines), tag=tag)
+        st["ready_comment"] = jira.comment(st["ticket"], "\n".join(lines), tag="ready-" + digest)
+        plan_comment = jira.comment(st["ticket"], test_plan, tag="qa-test-plan-" + digest)
     except JiraError as error:
         raise Refused("PR готові, але Jira не оновлено: {}".format(error), "виконай ready ще раз; якщо знову ні — скажи про це у звіті")
     st["jira_synced"] = True
     state.save(st)
-    return _summary(st)
+    return dict(_summary(st), test_plan="{}?focusedCommentId={}".format(st["url"], plan_comment))
 
 
 # --- questions to people -------------------------------------------------------------------------

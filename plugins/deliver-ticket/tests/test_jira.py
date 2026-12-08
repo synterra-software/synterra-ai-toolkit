@@ -191,6 +191,13 @@ class WriteTest(JiraTestCase):
         body = jira.adf_to_text(self.calls[1][2]["body"]).splitlines()
         self.assertEqual(body, ["[deliver-ticket] q1", "@Rep Which colour?"])
 
+    def test_comment_with_a_prepared_document(self):
+        self.answers = [self.comments(), (201, {"id": "55"})]
+        ready = doc(bullets("a"))
+        self.jira.comment("TAPLO-1", ready, tag="q1")
+        self.assertEqual(jira.adf_to_text(self.calls[1][2]["body"]).splitlines(), ["[deliver-ticket] q1", "- a"])
+        self.assertEqual(ready, doc(bullets("a")))
+
     def test_same_comment_is_not_posted_twice(self):
         self.answers = [self.comments(("54", "[deliver-ticket] q10\n\nx"), ("55", "[deliver-ticket] q1\n\nx"))]
         self.assertEqual(self.jira.comment("TAPLO-1", "x", tag="q1"), "55")

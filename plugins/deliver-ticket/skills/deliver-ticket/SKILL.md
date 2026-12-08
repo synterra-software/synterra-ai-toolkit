@@ -32,11 +32,17 @@ keeps the state.
   `run_in_background: true` and wait for the result. Run no other `dt.py` command meanwhile.
 - **Nothing that costs money:** no `claude` commands, cloud sessions, `/code-review ultra` or project
   scripts that call paid services.
-- Jira comments, pull requests and commits are in English. What you say in the terminal is in Ukrainian.
+- **Skills of `synterra-dev` are required,** and the plugin checks that they were really loaded with the Skill
+  tool: a subagent runs and changes nothing before its skills, `publish` needs `synterra-dev:pr-description`,
+  `ready` needs `synterra-dev:qa-test-plan`. Follow them, with one exception: where a skill waits for a person,
+  posts something or creates a branch itself, these rules win. The person has agreed in advance.
+- Jira comments, pull requests and commits are in English; only the test plan for QA is in Ukrainian. What you
+  say in the terminal is in Ukrainian.
 
 ## Begin
 
-1. `dt.py preflight`. It prints the accounts, warnings and the paths of the clones.
+1. `dt.py preflight`. It prints the accounts, warnings and the paths of the clones. If it says that a person has
+   to start the work, pass on the command and stop: you never run `deliver` yourself.
 2. `dt.py start $ARGUMENTS --session ${CLAUDE_SESSION_ID}`.
 
 Then follow the stage it prints; after an interruption it is the stage where the work stopped, or `code` if
@@ -125,9 +131,10 @@ ids different, `dt.py findings $ARGUMENTS --file <file>`. No blocking findings â
 
 ## draft_pr
 
-Write `folder/bodies/<repo>.md` for each repository in the format of the `synterra-dev:pr-description`
-skill. Use only its format: it must not create branches or pull requests, and it asks nobody. Put the minor
-findings in NOTES. Do not add the criteria table, related pull requests or merge order: `publish` adds them.
+Load `synterra-dev:pr-description` and write by it the body for each repository, `folder/bodies/<repo>.md`.
+Take only the body from it: the branch exists, and `publish` pushes, opens the pull requests and gives them
+titles. Put the minor findings in NOTES. Do not add the criteria table, related pull requests or merge order:
+`publish` adds them.
 
 `dt.py publish $ARGUMENTS --bodies <folder/bodies>`, then `dt.py advance $ARGUMENTS --to ci`.
 
@@ -137,9 +144,20 @@ findings in NOTES. Do not add the criteria table, related pull requests or merge
 
 - a criterion marked `manual` without a person's confirmation â†’
   `dt.py clarify $ARGUMENTS --kind manual_check --file <file>`: what to open, what to look at, what is right;
-- otherwise `dt.py ready $ARGUMENTS`.
+- otherwise write the test plan (below), then `dt.py ready $ARGUMENTS`. It marks the pull requests ready, moves
+  the ticket to review and posts the plan as a Jira comment.
 
-When it fails, read `gh run view <id> --log-failed` and use the table below.
+**The test plan for QA.** Load `synterra-dev:qa-test-plan` and write by it `folder/qa-test-plan.md`: one plan
+for the whole ticket, in Ukrainian, from the ticket, the diffs and the code. It becomes a Jira comment, so:
+
+- no shared document and no new screenshots; link those the ticket already has;
+- every paragraph and list item is one line; in the table, separate steps with `<br>`. Headings, lists, tables,
+  bold text, `code` and links work, other Markdown does not;
+- at most about 15 cases: Jira limits the length;
+- never invent an environment, a build or an account. What you do not know, the tester has to ask: say so in
+  the preconditions.
+
+When CI fails, read `gh run view <id> --log-failed` and use the table below.
 
 ## When something is wrong
 
@@ -182,6 +200,7 @@ Run `dt.py status $ARGUMENTS` and report in Ukrainian, short and plain:
 - the result: ready, waiting for an answer, stopped (and what the person has to do);
 - pull requests and their merge order, with commits;
 - each criterion and how it was proven;
-- the Jira status; anything that failed to sync (`jira_synced`, `discord_error`).
+- the Jira status and the link to the test plan (`test_plan` from `ready`); anything that failed to sync
+  (`jira_synced`, `discord_error`).
 
 Say only what `dt.py` and the subagents really confirmed.

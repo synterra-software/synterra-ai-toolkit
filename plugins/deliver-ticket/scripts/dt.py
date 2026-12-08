@@ -83,15 +83,26 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _by_a_person(ticket: str) -> None:
+    run = config.launched_for()
+    if not run or ticket not in ("", run):
+        raise flow.Refused(
+            "Роботу запускає лише людина, у терміналі: deliver " + (ticket or "TAPLO-100"),
+            "передай людині цю команду й зупинися; не запускай її замість людини",
+        )
+
+
 def _run(args: argparse.Namespace) -> dict:
     deps = flow.Deps(
         jira=_jira, github=github, gitops=gitops, notify=discord.notify, run=proc.run, sleep=time.sleep
     )
     if args.command == "preflight":
+        _by_a_person("")
         return flow.preflight(deps, args.project)
     action = COMMANDS[args.command][1]
     if args.command in READ_ONLY:
         return action(deps, args)
+    _by_a_person(args.ticket)
     with state.lock(config.project_for(args.ticket)["name"], args.ticket):
         return action(deps, args)
 

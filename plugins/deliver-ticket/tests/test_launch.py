@@ -8,6 +8,7 @@ import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import helpers
 from dt import config, launch, state
@@ -82,6 +83,12 @@ class LaunchTestCase(helpers.HomeTestCase):
         os.environ.update(PATH="{}:/usr/bin:/bin".format(self.fake), FAKE=str(self.fake), CLAUDE_CONFIG_DIR=str(self.home / "claude"), ANTHROPIC_API_KEY="k")
         os.environ["HOME"] = str(self.home / "user")
         (self.home / "user").mkdir()
+        helpers.install_skills()
+        os.environ.pop("CLAUDECODE", None)
+        self.terminal = True
+        patch = mock.patch.object(launch, "_at_terminal", lambda: self.terminal)
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def auth(self, **fields):
         (self.fake / "auth.json").write_text(json.dumps(fields))
@@ -112,11 +119,32 @@ class LaunchTest(LaunchTestCase):
     def test_plugin_that_is_not_installed_is_given_directly(self):
         self.deliver(T)
         self.assertIn("--plugin-dir", self.ran())
-        folder = self.home / "claude" / "plugins"
-        folder.mkdir(parents=True)
-        (folder / "installed_plugins.json").write_text('{"plugins": {"deliver-ticket@m": [{"installPath": "/x"}]}}')
+        helpers.install_skills(**{"deliver-ticket@m": [{"installPath": "/x"}]})
         self.deliver(T)
         self.assertNotIn("--plugin-dir", self.ran())
+
+    def test_only_a_person_at_a_terminal(self):
+        self.terminal = False
+        self.assertEqual(self.deliver(T), 2)
+        self.assertIn("deliver " + T, self.out)
+        self.terminal = True
+        os.environ["CLAUDECODE"] = "1"
+        self.assertEqual(self.deliver(T, "--allow-more-fixes"), 2)
+        self.assertIsNone(self.ran())
+        self.assertFalse((self.home / "taplo").exists())
+
+    def test_a_program_is_not_a_person(self):
+        command = [sys.executable, str(helpers.PLUGIN / "scripts" / "deliver"), T]
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual((result.returncode, result.stderr.decode()), (2, ""))
+        self.assertIsNone(self.ran())
+
+    def test_missing_skills_are_refused(self):
+        (self.home / "claude" / "plugins" / "installed_plugins.json").unlink()
+        self.assertEqual(self.deliver(T), 2)
+        self.assertIn("qa-test-plan", self.out)
+        self.assertIn("claude plugin install synterra-dev@synterra-marketplace", self.out)
+        self.assertIsNone(self.ran())
 
     def test_pro_runs_on_opus(self):
         self.auth(loggedIn=True, authMethod="claude.ai", subscriptionType="pro")
@@ -152,13 +180,11 @@ class LaunchTest(LaunchTestCase):
         self.assertIsNone(self.ran())
 
     def test_paid_settings_are_refused(self):
-        (self.home / "claude").mkdir()
         (self.home / "claude" / "settings.json").write_text('{"apiKeyHelper": "x"}')
         self.assertEqual(self.deliver(T), 2)
         self.assertIsNone(self.ran())
 
     def test_unreadable_settings_are_refused(self):
-        (self.home / "claude").mkdir()
         (self.home / "claude" / "settings.json").write_text("{")
         self.assertEqual(self.deliver(T), 2)
 
@@ -204,9 +230,7 @@ class ToolsTest(LaunchTestCase):
         newer = self.home / "newer" / "scripts"
         newer.mkdir(parents=True)
         (newer / "deliver").write_text("print('newer version')")
-        folder = self.home / "claude" / "plugins"
-        folder.mkdir(parents=True)
-        (folder / "installed_plugins.json").write_text(json.dumps({"plugins": {"deliver-ticket@m": [{"installPath": str(newer.parent)}]}}))
+        helpers.install_skills(**{"deliver-ticket@m": [{"installPath": str(newer.parent)}]})
         result = subprocess.run([sys.executable, str(self.home / "user" / ".local" / "bin" / "deliver")], stdout=subprocess.PIPE)
         self.assertEqual(result.stdout.decode().strip(), "newer version")
 

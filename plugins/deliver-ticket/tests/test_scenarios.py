@@ -4,7 +4,7 @@ from pathlib import Path
 
 import fakes
 from fakes import BACKEND, DESKTOP, TICKET
-from dt import config, state
+from dt import config, jira as adf, state
 
 BRANCH = "feature/TAPLO-1-close-button"
 
@@ -16,7 +16,9 @@ class HappyPathTest(fakes.World):
         out = self.ok("ready")
         self.assertEqual((out["stage"], out["jira_synced"], out["discord_error"]), ("ready", True, None))
         self.assertEqual(self.transitions, ["21", "3"])
-        self.assertEqual(len(self.own_comments()), 1)
+        review, plan = [adf.adf_to_text(c["body"]) for c in self.own_comments()]
+        self.assertIn("Ready for review", review)
+        self.assertIn("TC-01 | Відкрити вікно", plan)
         prs = self.github()["prs"]
         self.assertEqual([(p["title"], p["isDraft"], p["baseRefName"]) for p in prs], [("TAPLO-1: Close button", False, "main")])
         self.assertIn("✅ Verified", prs[0]["body"])
@@ -280,7 +282,7 @@ class KillTest(fakes.World):
         self.restart()
         self.ok("ready")
         self.assertEqual(self.transitions, ["21", "3"])
-        self.assertEqual(len(self.own_comments()), 1)
+        self.assertEqual(len(self.own_comments()), 2)
         self.assertEqual(len([m for m in self.messages if "🎉" in m]), 1)
 
     def test_after_final_comment(self):
@@ -289,7 +291,7 @@ class KillTest(fakes.World):
         self.killed("ready")
         self.restart()
         self.ok("ready")
-        self.assertEqual(len(self.own_comments()), 1)
+        self.assertEqual(len(self.own_comments()), 2)
         self.assertTrue(self.load()["jira_synced"])
 
 

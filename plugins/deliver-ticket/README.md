@@ -7,9 +7,12 @@ deliver TAPLO-100
 ```
 
 Claude Code writes failing tests, then the code, proves every criterion on the exact commit, reviews the
-change, opens draft pull requests, waits for CI, and marks them ready. It stops only when the pull requests
-are ready or when it cannot go on without a person. It never merges, never pushes to `main` and never moves
-a ticket to Done.
+change, opens draft pull requests, waits for CI, marks them ready and leaves a test plan for QA in the Jira
+ticket. It stops only when the pull requests are ready or when it cannot go on without a person. It never
+merges, never pushes to `main` and never moves a ticket to Done.
+
+It starts only when a person types `deliver` in a terminal. Claude never starts it by itself: not from a chat,
+not from another session, not on a schedule.
 
 It works with all Taplo repositories: backend, desktop, mobile and extension. One ticket may change several.
 
@@ -17,10 +20,11 @@ It works with all Taplo repositories: backend, desktop, mobile and extension. On
 
 You need macOS, Python 3.8+, Node 22+, Git, the [GitHub CLI](https://cli.github.com) and Claude Code.
 
-1. **Plugin.** In Claude Code:
+1. **Plugins.** In Claude Code:
 
    ```
    /plugin marketplace update synterra-marketplace
+   /plugin install synterra-dev@synterra-marketplace
    /plugin install deliver-ticket@synterra-marketplace
    ```
 
@@ -101,6 +105,19 @@ After three failed fixes the ticket stops for good. To allow three more:
 ```bash
 deliver TAPLO-100 --allow-more-fixes
 ```
+
+## Skills
+
+The work follows the skills of `synterra-dev`, and the plugin checks that they were loaded:
+
+| Where | Skills |
+|---|---|
+| All four roles | The engineering skills of the repository, listed in `projects/` |
+| Review | `pr-review` |
+| Pull request description | `pr-description` |
+| Comment in Jira after the ticket is ready for review | `qa-test-plan` |
+
+`deliver` does not start while one of them is missing.
 
 ## Models
 

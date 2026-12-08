@@ -4,7 +4,7 @@ import json
 import re
 import urllib.error
 import urllib.request
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple, Union
 
 MARKER = "[deliver-ticket]"
 TIMEOUT = 30
@@ -237,16 +237,17 @@ class Jira:
             if not items or len(found) >= page.get("total", 0):
                 return found
 
-    def comment(self, key: str, text: str, mention: Optional[dict] = None, tag: str = "") -> str:
-        """A tag makes the comment unique: an existing comment with the same tag is returned instead."""
+    def comment(self, key: str, body: Union[str, dict], mention: Optional[dict] = None, tag: str = "") -> str:
+        """Body is plain text or an ADF document. An existing comment with the same tag is returned instead."""
         first_line = (MARKER + " " + tag).strip()
         if tag:
             for existing in self._comments(key):
                 if existing["text"].split("\n")[0] == first_line:
                     return existing["id"]
-        body = text_to_adf(text, mention)
-        body["content"].insert(0, {"type": "paragraph", "content": [{"type": "text", "text": first_line}]})
-        created = self._call("POST", "/issue/{}/comment".format(key), {"body": body})
+        document = body if isinstance(body, dict) else text_to_adf(body, mention)
+        marker = {"type": "paragraph", "content": [{"type": "text", "text": first_line}]}
+        posted = dict(document, content=[marker] + document["content"])
+        created = self._call("POST", "/issue/{}/comment".format(key), {"body": posted})
         if "id" not in created:
             raise JiraError("Jira не повернула id коментаря")
         return created["id"]

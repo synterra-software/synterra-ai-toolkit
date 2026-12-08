@@ -6,11 +6,12 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from dt import config, discord, flow, proc, secrets, state
+from dt import config, discord, flow, proc, secrets, skills, state
 
 FABLE_VERSION = (2, 1, 321)
 DAY = 24 * 60 * 60
@@ -129,8 +130,27 @@ def _model() -> str:
     return model
 
 
+def _check_skills(project: dict) -> None:
+    absent = skills.absent(project)
+    if absent:
+        raise Problem(
+            "Не вистачає скілів Synterra: {}. Виконайте ці команди й запустіть deliver ще раз:\n"
+            "claude plugin marketplace update synterra-marketplace\n"
+            "claude plugin install synterra-dev@synterra-marketplace\n"
+            "claude plugin update synterra-dev@synterra-marketplace\n"
+            "claude plugin enable synterra-dev@synterra-marketplace".format(", ".join(absent))
+        )
+
+
+def _at_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
 def run(ticket: str, more_fixes: bool) -> int:
-    project = config.project_for(ticket)["name"]
+    settings = config.project_for(ticket)
+    if os.environ.get("CLAUDECODE") or not _at_terminal():
+        raise Problem("Роботу запускає лише людина. Введіть у терміналі самі: deliver " + ticket)
+    project = settings["name"]
     folder = config.ticket_dir(project, ticket)
     folder.mkdir(parents=True, exist_ok=True)
     with open(str(folder / ".lock"), "w") as lock:
@@ -139,6 +159,7 @@ def run(ticket: str, more_fixes: bool) -> int:
         except OSError:
             raise Problem("{} уже виконується на цьому комп'ютері".format(ticket))
         model = _model()
+        _check_skills(settings)
         if more_fixes:
             with state.lock(project, ticket):
                 flow.allow_more_fixes(None, ticket)
