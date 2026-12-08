@@ -17,6 +17,8 @@ class HomeTestCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.home = Path(self._tmp.name).resolve()
         os.environ["DELIVER_HOME"] = str(self.home)
+        # Nothing may reach the real Keychain or network: port 9 on this computer answers nobody.
+        os.environ.update(DISCORD_WEBHOOK_URL="http://127.0.0.1:9/hook", JIRA_EMAIL="test", JIRA_API_TOKEN="test")
 
     def tearDown(self):
         os.environ.clear()

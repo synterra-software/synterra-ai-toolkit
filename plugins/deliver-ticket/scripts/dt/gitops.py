@@ -56,6 +56,9 @@ def ensure_worktree(project: dict, ticket: str, repo: str, branch: str) -> dict:
         current = _git(path, "branch", "--show-current").strip()
         if current != branch:
             raise GitError("У {} відкрито гілку {}, а не {}".format(path, current or "(жодної)", branch))
+        base = "origin/" + project["base"]
+        if not dirty(path) and proc.run(["git", "merge-base", "--is-ancestor", "HEAD", base], cwd=str(path)).code == 0:
+            _git(path, "merge", "-q", "--ff-only", base)  # nothing of ours yet, so start from the newest main
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
         _git(clone, "worktree", "prune")

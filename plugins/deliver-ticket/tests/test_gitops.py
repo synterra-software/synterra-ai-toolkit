@@ -81,6 +81,28 @@ class WorktreeTest(GitTestCase):
         self.assertEqual(self.worktree(), path)
         self.assertEqual((path / "src" / "a.ts").read_text(), "changed\n")
 
+    def move_main(self):
+        (self.seed / "new.ts").write_text("x")
+        git(self.seed, "add", "-A")
+        git(self.seed, "commit", "-qm", "next")
+        git(self.seed, "push", "-q", "origin", "main")
+        return git(self.seed, "rev-parse", "HEAD")
+
+    def test_untouched_worktree_follows_main(self):
+        path = self.worktree()
+        moved = self.move_main()
+        self.assertEqual(gitops.ensure_worktree(self.project, TICKET, REPO, BRANCH)["base_sha"], moved)
+        self.assertEqual(gitops.head(path), moved)
+
+    def test_worktree_with_work_stays_on_its_base(self):
+        path = self.worktree()
+        (path / "src" / "a.ts").write_text("ours\n")
+        self.move_main()
+        self.assertEqual(gitops.ensure_worktree(self.project, TICKET, REPO, BRANCH)["base_sha"], self.main_sha)
+        sha = gitops.commit(path, "feat: ours")
+        self.assertEqual(gitops.ensure_worktree(self.project, TICKET, REPO, BRANCH)["base_sha"], self.main_sha)
+        self.assertEqual(gitops.head(path), sha)
+
     def test_lost_worktree_folder_keeps_commits(self):
         path = self.worktree()
         (path / "src" / "a.ts").write_text("changed\n")
