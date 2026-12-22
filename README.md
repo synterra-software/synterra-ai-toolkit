@@ -121,10 +121,12 @@ comment.
 ### `qa-test-plan`
 
 Writes a QA test plan for a Jira ticket and its PR that a tester can run on stage without reading code.
-It reads the ticket and the PR diff first, so expected results match what the code actually does, then
-produces preconditions, one shared test fixture, a test-case table with a Pass/Fail status column, and an
-explicit out-of-scope list that prevents false Fails. The plan is written in Ukrainian unless you ask for
-another language. Posting it to Jira with screenshots happens only after you confirm.
+It reads the ticket, its parent Story, related tickets and the PR diffs first, so expected results match
+what the code actually does and nothing already verified is tested again. Cases follow the acceptance
+criteria, one short block each with its own preconditions, steps, expected result and screenshot, plus at
+most three extra cases, and an explicit out-of-scope list that prevents false Fails. The plan is written in
+Ukrainian unless you ask for another language. Posting it to the parent Story in Jira happens only after you
+confirm.
 
 - **Codex:** `$qa-test-plan Write a test plan for PROJ-123`
 - **Claude Code:** `/qa-test-plan Write a test plan for PROJ-123`
