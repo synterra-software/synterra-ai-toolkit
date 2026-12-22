@@ -1,6 +1,6 @@
 {
   "name": "synterra-dev",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Synterra shared engineering skills for software, frontend, React, Next.js, backend, NestJS, Supabase, Electron, pull request workflows, independent code review, and QA test plans.",
   "author": {
     "name": "Synterra Engineering",
